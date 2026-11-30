@@ -32,7 +32,6 @@ const DEFAULT_LATENCY_HOURS = 24;
 const HISTORY_REFRESH_MS = 60_000;
 const LIVE_REFRESH_MS = 3000;
 const LIVE_STALE_MS = 3 * LIVE_REFRESH_MS;
-const HIDDEN_SOCKET_GRACE_MS = 30_000;
 const METADATA_REFRESH_MS = 60_000;
 
 type HistoryStatus = 'loading' | 'ready' | 'error';
@@ -173,16 +172,7 @@ export function startApp(root: HTMLElement): () => void {
   };
   let metadataByUuid = new Map<string, NodeMetadata>();
   const knownOnlineState = new Set<string>();
-  let foreground = false;
   let accessRetryAt = 0;
-  let accessVerifiedAt: number | null = null;
-  let foregroundAt = 0;
-  let renderedRouteKey: string | null = null;
-  let lastTick = Date.now();
-  let hiddenAt: number | null = null;
-  let socketCloseTimer: ReturnType<typeof setTimeout> | null = null;
-  let foregroundFrame: number | null = null;
-  let timestampTimer: ReturnType<typeof setInterval> | null = null;
   let siteNameLoaded = false;
   let siteController: AbortController | null = null;
   let tasksController: AbortController | null = null;
@@ -190,7 +180,6 @@ export function startApp(root: HTMLElement): () => void {
   let statusController: AbortController | null = null;
   let statusRequestId = 0;
   let statusRefreshTimer: ReturnType<typeof setTimeout> | null = null;
-  let statusRefreshAt = 0;
   let statusCoarseAt = 0;
   const newHistoryCaches = () => ({
     latency: createLatencyCache(fetchLatency),
@@ -204,8 +193,6 @@ export function startApp(root: HTMLElement): () => void {
   let metadataController: AbortController | null = null;
   let metadataRequestId = 0;
   let stopped = false;
-  let refreshTimer: ReturnType<typeof setInterval> | null = null;
-  let metadataTimer: ReturnType<typeof setTimeout> | null = null;
   let liveSocket: ReturnType<typeof createLiveSocket> | null = null;
   let pingTasksRequest: Promise<PingTask[]> | null = null;
   const latencyColorRegistry: NodeLatencyColorRegistry = (() => {
@@ -289,7 +276,6 @@ export function startApp(root: HTMLElement): () => void {
 
   const scheduleStatusRefresh = (uuid: string, delay: number): void => {
     clearStatusRefresh();
-    statusRefreshAt = Date.now() + delay;
     statusRefreshTimer = setTimeout(() => loadStatusRecords(uuid), delay);
   };
 
@@ -299,9 +285,8 @@ export function startApp(root: HTMLElement): () => void {
    * most every 10 minutes.
    */
   const loadStatusRecords = (uuid: string): void => {
-    if (!foreground || state.metadataStatus !== 'ready' || !metadataByUuid.has(uuid)) return;
+    if (stopped || state.metadataStatus !== 'ready' || !metadataByUuid.has(uuid)) return;
     clearStatusRefresh();
-    statusRefreshAt = 0;
     statusController?.abort();
     const requestId = ++statusRequestId;
     const controller = new AbortController();
@@ -366,29 +351,20 @@ export function startApp(root: HTMLElement): () => void {
   };
   let wasStale = false;
 
-  const metadataRefreshDelay = (now: number): number => {
-    if (accessVerifiedAt === null || now < accessVerifiedAt) return 0;
-    return Math.max(0, accessVerifiedAt + METADATA_REFRESH_MS - now);
-  };
-
   const updateLiveConnection = (status: LiveSocketStatus): void => {
     const previous = state.liveConnection;
     state.liveConnection = status;
-    if (foreground && state.metadataStatus === 'ready' && status === 'reconnecting' && previous !== 'reconnecting') {
+    if (!stopped && state.metadataStatus === 'ready' && status === 'reconnecting' && previous !== 'reconnecting') {
       announce('reconnecting live telemetry');
-      const now = Date.now();
-      if (now - foregroundAt >= LIVE_REFRESH_MS || metadataRefreshDelay(now) === 0) {
-        void refreshMetadata();
-      }
+      void refreshMetadata();
     }
   };
 
   const recheckAccess = (error: unknown): boolean => {
-    if (!foreground || stopped || !isAccessDenied(error)) return false;
+    if (stopped || !isAccessDenied(error)) return false;
     metadataController?.abort();
     metadataController = null;
     metadataRequestId += 1;
-    accessVerifiedAt = null;
     state.metadataStatus = 'denied';
     clearSessionData();
     render();
@@ -421,7 +397,7 @@ export function startApp(root: HTMLElement): () => void {
     },
     // Hovering a node name warms what its detail page needs first.
     onNodeIntent: (uuid: string) => {
-      if (!foreground || historyPending || state.metadataStatus !== 'ready' || !metadataByUuid.has(uuid)) return;
+      if (stopped || historyPending || state.metadataStatus !== 'ready' || !metadataByUuid.has(uuid)) return;
       const hours = state.route.type === 'detail' ? state.historyRange : storedLatencyRange();
       historyCaches.latency.prefetch(uuid, hours, HISTORY_REFRESH_MS, recheckAccess);
       void ensurePingTasks();
@@ -467,8 +443,7 @@ export function startApp(root: HTMLElement): () => void {
   const render = (): void => {
     state.route = currentRoute();
     updateTimestamp();
-    if (!foreground || state.metadataStatus === 'loading') return;
-    renderedRouteKey = routeKey(state.route);
+    if (stopped || state.metadataStatus === 'loading') return;
     if (state.metadataStatus === 'denied') {
       const message = document.createElement('div');
       message.className = 'empty-state danger';
@@ -569,7 +544,7 @@ export function startApp(root: HTMLElement): () => void {
    * refreshes it; `refresh` skips the cache for the periodic update.
    */
   const loadHistory = (uuid: string, metric: HistoryMetric, hours: number, refresh = false): void => {
-    if (!foreground || state.metadataStatus !== 'ready' || !metadataByUuid.has(uuid)) return;
+    if (stopped || state.metadataStatus !== 'ready' || !metadataByUuid.has(uuid)) return;
     cancelHistory(metric, uuid, hours);
     const requestId = historyRequestId;
     const current = (): boolean => !stopped && requestId === historyRequestId
@@ -621,11 +596,7 @@ export function startApp(root: HTMLElement): () => void {
 
   const startDetailLoads = (route: Extract<Route, { type: 'detail' }>): void => {
     if (!metadataByUuid.has(route.uuid)) return;
-    if (!statusController && statusRefreshTimer === null) {
-      const remaining = statusRefreshAt - Date.now();
-      if (remaining > 0 && remaining <= 120_000) scheduleStatusRefresh(route.uuid, remaining);
-      else loadStatusRecords(route.uuid);
-    }
+    if (!statusController && statusRefreshTimer === null) loadStatusRecords(route.uuid);
     loadRouteHistory(route);
   };
 
@@ -648,7 +619,7 @@ export function startApp(root: HTMLElement): () => void {
 
   /** Opens the list with its top-left at a viewport point, flipping above it near the bottom edge. */
   const openSwitcher = (clientX: number, clientY: number): HTMLElement | null => {
-    if (!foreground || state.metadataStatus !== 'ready' || state.route.type !== 'detail') return null;
+    if (stopped || state.metadataStatus !== 'ready' || state.route.type !== 'detail') return null;
     closeSwitcher();
     const currentUuid = state.route.uuid;
     const list = renderNodeSwitcher(getNodeStates(), currentUuid, {
@@ -707,7 +678,6 @@ export function startApp(root: HTMLElement): () => void {
   };
 
   const handleMetricPointerDown = (event: PointerEvent): void => {
-    if (event.isTrusted && !foreground) resumeForeground(true);
     dismissMetricMenuOutside(page, event.target);
   };
 
@@ -719,7 +689,6 @@ export function startApp(root: HTMLElement): () => void {
   };
 
   const handleDocumentKeyDown = (event: KeyboardEvent): void => {
-    if (event.isTrusted && !foreground) resumeForeground(true);
     if (event.key === 'Escape' && switcher) {
       closeSwitcher(true);
     }
@@ -746,7 +715,7 @@ export function startApp(root: HTMLElement): () => void {
     state.displayedHistoryRange = null;
     state.historyStatus = 'loading';
     if (route.type === 'detail' && previousRoute.type === 'detail' && route.uuid === previousRoute.uuid) {
-      if (foreground && state.metadataStatus === 'ready' && metadataByUuid.has(route.uuid)) {
+      if (state.metadataStatus === 'ready' && metadataByUuid.has(route.uuid)) {
         loadRouteHistory(route);
       } else {
         render();
@@ -760,9 +729,8 @@ export function startApp(root: HTMLElement): () => void {
     statusController = null;
     state.statusFine = null;
     state.statusCoarse = null;
-    statusRefreshAt = 0;
     outageHistory = createOutageHistory();
-    if (route.type === 'detail' && foreground && state.metadataStatus === 'ready') {
+    if (route.type === 'detail' && state.metadataStatus === 'ready') {
       startDetailLoads(route);
     }
     render();
@@ -798,7 +766,6 @@ export function startApp(root: HTMLElement): () => void {
     statusController = null;
     state.statusFine = null;
     state.statusCoarse = null;
-    statusRefreshAt = 0;
     outageHistory = createOutageHistory();
     liveStatus.textContent = '';
   };
@@ -806,11 +773,8 @@ export function startApp(root: HTMLElement): () => void {
   const requestedNode = (): string | undefined =>
     state.route.type === 'detail' && !switcher && metadataByUuid.has(state.route.uuid) ? state.route.uuid : undefined;
 
-  const resumeLiveSocket = (): void => {
-    if (liveSocket) {
-      liveSocket.resume();
-      return;
-    }
+  const startLiveSocket = (): void => {
+    if (liveSocket) return;
     liveSocket = createLiveSocket({
       scope: 'all',
       nodeUuid: requestedNode,
@@ -820,10 +784,10 @@ export function startApp(root: HTMLElement): () => void {
   };
 
   const refreshMetadata = async (immediate = false): Promise<void> => {
-    if (!foreground || metadataController) return;
+    if (stopped || metadataController) return;
     if (state.metadataStatus === 'loading') {
       if (!immediate && Date.now() < accessRetryAt) return;
-      showStartupStatus('checking');
+      showStartupStatus('loading');
     }
     const controller = new AbortController();
     metadataController = controller;
@@ -862,7 +826,6 @@ export function startApp(root: HTMLElement): () => void {
             state.history = null;
             state.statusFine = null;
             state.statusCoarse = null;
-            statusRefreshAt = 0;
             outageHistory = createOutageHistory();
             state.displayedHistoryRange = null;
           }
@@ -875,9 +838,8 @@ export function startApp(root: HTMLElement): () => void {
         }
       }
       state.metadataStatus = 'ready';
-      accessVerifiedAt = Date.now();
       if (initialAccess || changed) render();
-      if (initialAccess || !liveSocket) resumeLiveSocket();
+      startLiveSocket();
       if ((initialAccess || changed) && state.route.type === 'detail') startDetailLoads(state.route);
     } catch (error: unknown) {
       if (stopped || requestId !== metadataRequestId || recheckAccess(error)) return;
@@ -891,7 +853,7 @@ export function startApp(root: HTMLElement): () => void {
   };
 
   const applySnapshot = (snapshot: LiveSnapshot, uuid: string | undefined): void => {
-    if (!foreground || state.metadataStatus !== 'ready') return;
+    if (stopped || state.metadataStatus !== 'ready') return;
     const changedUuids = new Set<string>();
     let onlineChangedUuids: Set<string>;
     const hadSnapshot = state.lastUpdate !== null;
@@ -967,26 +929,22 @@ export function startApp(root: HTMLElement): () => void {
     }
   };
 
-  const showStartupStatus = (phase: 'paused' | 'checking' | 'retrying'): void => {
+  const showStartupStatus = (phase: 'loading' | 'retrying'): void => {
     if (state.metadataStatus !== 'loading') return;
     if (page.firstElementChild !== accessMessage) page.replaceChildren(accessMessage);
-    accessRetry.hidden = phase === 'checking';
-    const message = phase === 'paused'
-      ? (chinese ? '更新已暂停，返回后自动连接。' : 'Updates paused. Reconnecting when you return.')
-      : phase === 'retrying'
-        ? (chinese ? '暂时无法连接，正在重试。' : 'Unable to connect. Retrying.')
-        : (chinese ? '正在确认访问权限…' : 'Checking access…');
+    accessRetry.hidden = phase === 'loading';
+    const message = phase === 'retrying'
+      ? (chinese ? '暂时无法连接，正在重试。' : 'Unable to connect. Retrying.')
+      : (chinese ? '正在加载节点…' : 'Loading nodes…');
     if (accessText.textContent !== message) accessText.textContent = message;
   };
 
   const stopLiveSocket = (): void => {
-    if (socketCloseTimer !== null) clearTimeout(socketCloseTimer);
-    socketCloseTimer = null;
     liveSocket?.stop();
     liveSocket = null;
   };
 
-  const suspendRequests = (): void => {
+  const cancelPendingRequests = (): void => {
     cancelHistory();
     clearStatusRefresh();
     statusRequestId += 1;
@@ -1002,119 +960,14 @@ export function startApp(root: HTMLElement): () => void {
     siteController = null;
   };
 
-  const pauseForeground = (): void => {
-    if (!foreground) return;
-    foreground = false;
-    hiddenAt = Date.now();
-    showStartupStatus('paused');
-    if (refreshTimer !== null) clearInterval(refreshTimer);
-    if (metadataTimer !== null) clearTimeout(metadataTimer);
-    if (timestampTimer !== null) clearInterval(timestampTimer);
-    refreshTimer = metadataTimer = timestampTimer = null;
-    liveSocket?.pause();
-    suspendRequests();
-    if (liveSocket) socketCloseTimer = setTimeout(stopLiveSocket, HIDDEN_SOCKET_GRACE_MS);
-  };
-
-  const restartLiveUpdates = (): void => {
-    suspendRequests();
-    stopLiveSocket();
-    updateTimestamp();
-    if (state.metadataStatus === 'ready') {
-      resumeLiveSocket();
-      if (state.route.type === 'detail') startDetailLoads(state.route);
-    }
-    void refreshMetadata(true);
-  };
-
   const tick = (): void => {
-    const now = Date.now();
-    const delayed = now - lastTick >= LIVE_STALE_MS;
-    lastTick = now;
     if (state.metadataStatus === 'loading') {
       void refreshMetadata();
       return;
     }
     if (state.metadataStatus !== 'ready') return;
-    if (delayed && navigator.onLine) {
-      restartLiveUpdates();
-      return;
-    }
     liveSocket?.request();
     if (state.route.type === 'detail' && !state.online.has(state.route.uuid)) updateCore();
-  };
-
-  const scheduleMetadataRefresh = (delay: number): void => {
-    metadataTimer = setTimeout(() => {
-      if (!foreground) return;
-      void refreshMetadata();
-      scheduleMetadataRefresh(METADATA_REFRESH_MS);
-    }, delay);
-  };
-
-  const resumeForeground = (userRequested = false): void => {
-    if (foreground || (!userRequested && document.hidden) || stopped) return;
-    const now = Date.now();
-    const metadataDueIn = metadataRefreshDelay(now);
-    if (metadataDueIn === 0 || (hiddenAt !== null && now - hiddenAt >= HIDDEN_SOCKET_GRACE_MS)) {
-      stopLiveSocket();
-    }
-    if (socketCloseTimer !== null) clearTimeout(socketCloseTimer);
-    socketCloseTimer = null;
-    foreground = true;
-    foregroundAt = lastTick = now;
-    void loadSiteName();
-    updateTimestamp();
-    if (state.metadataStatus === 'ready') {
-      // Keep the rendered view mounted while the server refreshes data and access.
-      if (renderedRouteKey !== state.routeKey) render();
-      resumeLiveSocket();
-      if (state.route.type === 'detail') startDetailLoads(state.route);
-      scheduleMetadataRefresh(metadataDueIn);
-    } else {
-      accessRetryAt = 0;
-      void refreshMetadata();
-      scheduleMetadataRefresh(METADATA_REFRESH_MS);
-    }
-    refreshTimer = setInterval(tick, LIVE_REFRESH_MS);
-    timestampTimer = setInterval(updateTimestamp, 1000);
-  };
-
-  const onVisibility = (): void => {
-    if (document.hidden) pauseForeground();
-    else resumeForeground();
-  };
-
-  const onForegroundSignal = (): void => {
-    resumeForeground();
-    if (foreground || stopped || foregroundFrame !== null) return;
-    // Check again at the next paint if focus arrived before the visibility state changed.
-    foregroundFrame = requestAnimationFrame(() => {
-      foregroundFrame = null;
-      resumeForeground();
-    });
-  };
-
-  const onPageHide = (): void => {
-    pauseForeground();
-    stopLiveSocket();
-  };
-
-  const onFreeze = (): void => {
-    if (document.hidden) onPageHide();
-  };
-
-  const onOnline = (): void => {
-    if (document.hidden) return;
-    if (!foreground) {
-      resumeForeground();
-      return;
-    }
-    if (state.metadataStatus !== 'ready') {
-      void refreshMetadata(true);
-      return;
-    }
-    if (Date.now() - foregroundAt >= LIVE_REFRESH_MS) restartLiveUpdates();
   };
 
   const handleRouteChange = (): void => {
@@ -1133,33 +986,23 @@ export function startApp(root: HTMLElement): () => void {
   document.addEventListener('pointerdown', handleMetricPointerDown);
   document.addEventListener('mousedown', handleDocumentMouseDown);
   document.addEventListener('keydown', handleDocumentKeyDown);
-  document.addEventListener('visibilitychange', onVisibility);
-  document.addEventListener('freeze', onFreeze);
-  document.addEventListener('resume', onVisibility);
-  window.addEventListener('pageshow', onForegroundSignal);
-  window.addEventListener('focus', onForegroundSignal);
-  window.addEventListener('pagehide', onPageHide);
-  window.addEventListener('online', onOnline);
-  accessRetry.addEventListener('click', (event) => {
-    if (foreground) void refreshMetadata(true);
-    else resumeForeground(event.isTrusted);
-  });
+  const retryAccess = (): void => { void refreshMetadata(true); };
+  accessRetry.addEventListener('click', retryAccess);
   state.routeKey = routeKey(state.route);
-  showStartupStatus('paused');
-  resumeForeground();
+  void loadSiteName();
+  void refreshMetadata();
+  const refreshTimer = setInterval(tick, LIVE_REFRESH_MS);
+  const timestampTimer = setInterval(updateTimestamp, 1000);
+  const metadataTimer = setInterval(() => void refreshMetadata(), METADATA_REFRESH_MS);
 
   return () => {
     stopped = true;
-    pauseForeground();
+    clearInterval(refreshTimer);
+    clearInterval(timestampTimer);
+    clearInterval(metadataTimer);
+    cancelPendingRequests();
     stopLiveSocket();
-    if (foregroundFrame !== null) cancelAnimationFrame(foregroundFrame);
-    document.removeEventListener('visibilitychange', onVisibility);
-    document.removeEventListener('freeze', onFreeze);
-    document.removeEventListener('resume', onVisibility);
-    window.removeEventListener('pageshow', onForegroundSignal);
-    window.removeEventListener('focus', onForegroundSignal);
-    window.removeEventListener('pagehide', onPageHide);
-    window.removeEventListener('online', onOnline);
+    accessRetry.removeEventListener('click', retryAccess);
     window.removeEventListener('popstate', handleRouteChange);
     window.removeEventListener('hashchange', handleRouteChange);
     page.removeEventListener('click', handlePageClick);

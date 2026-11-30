@@ -363,8 +363,6 @@ export type LiveSocketOptions = {
 
 export type LiveSocketHandle = {
   request: () => void;
-  pause: () => void;
-  resume: () => void;
   stop: () => void;
 };
 
@@ -372,7 +370,6 @@ export function createLiveSocket(options: LiveSocketOptions): LiveSocketHandle {
   let socket: WebSocket | null = null;
   let timer: ReturnType<typeof setTimeout> | null = null;
   let stopped = false;
-  let paused = false;
   let pendingUuid: string | undefined | null = null;
   let responseTimer: ReturnType<typeof setTimeout> | null = null;
   let retryIndex = 0;
@@ -397,22 +394,22 @@ export function createLiveSocket(options: LiveSocketOptions): LiveSocketHandle {
     ? options.nodeUuid()
     : options.scope === 'node' ? options.uuid : undefined;
 
-  const request = (timeoutMs = 9000): void => {
+  const request = (): void => {
     const current = socket;
-    if (paused || current?.readyState !== WebSocket.OPEN || responseTimer !== null) {
+    if (current?.readyState !== WebSocket.OPEN || responseTimer !== null) {
       return;
     }
     try {
       pendingUuid = desiredUuid();
       current.send(pendingUuid ? `get ${pendingUuid}` : 'get');
-      responseTimer = setTimeout(() => fail(current, new Error('/api/clients: snapshot timed out')), timeoutMs);
+      responseTimer = setTimeout(() => fail(current, new Error('/api/clients: snapshot timed out')), 9000);
     } catch (error) {
       fail(current, error);
     }
   };
 
   const scheduleReconnect = (): void => {
-    if (stopped || paused || timer !== null) {
+    if (stopped || timer !== null) {
       return;
     }
     const delay = delays[Math.min(retryIndex, delays.length - 1)] ?? 30000;
@@ -432,14 +429,13 @@ export function createLiveSocket(options: LiveSocketOptions): LiveSocketHandle {
     pendingUuid = null;
     clearResponseTimer();
     current.close();
-    if (paused) return;
     options.onError?.(error instanceof Error ? error : new Error(String(error)));
     setStatus('error');
     scheduleReconnect();
   };
 
   const connect = (): void => {
-    if (stopped || paused) {
+    if (stopped) {
       return;
     }
     setStatus(retryIndex === 0 ? 'connecting' : 'reconnecting');
@@ -462,7 +458,6 @@ export function createLiveSocket(options: LiveSocketOptions): LiveSocketHandle {
           const requestedUuid = pendingUuid;
           pendingUuid = null;
           clearResponseTimer();
-          if (paused) return;
           retryIndex = 0;
           if (requestedUuid !== desiredUuid()) {
             request();
@@ -509,22 +504,6 @@ export function createLiveSocket(options: LiveSocketOptions): LiveSocketHandle {
   connect();
   return {
     request,
-    pause: () => {
-      paused = true;
-      cancelReconnect();
-    },
-    resume: () => {
-      if (stopped || !paused) return;
-      paused = false;
-      // An untagged reply from before the pause cannot serve as the fresh snapshot.
-      if (socket?.readyState !== WebSocket.OPEN || pendingUuid !== null) {
-        closeConnection();
-        connect();
-      } else {
-        // Safari can report OPEN after the connection stopped responding in the background.
-        request(2000);
-      }
-    },
     stop: () => {
       if (stopped) return;
       stopped = true;
