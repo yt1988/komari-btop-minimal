@@ -585,30 +585,9 @@ button {
   margin-top: 18px;
 }
 
-.latency-overflow {
-  margin-top: 22px;
-  padding-top: 14px;
-  border-top: 1px solid #0d3a20;
-}
-
-.latency-overflow-title {
-  margin: 0 0 10px;
-  color: #35f477;
-  font: inherit;
-  font-weight: 700;
-}
-
-.latency-overflow-chart .graph {
-  height: 180px;
-}
-
 /* Reserve the chart's height while it loads so the page below does not jump. */
 .latency > .chart-container {
   min-height: 300px;
-}
-
-.latency-overflow-chart {
-  min-height: 200px;
 }
 
 .latency-heading {
@@ -701,6 +680,12 @@ button {
   display: inline-flex;
   align-items: center;
   gap: 8px;
+  max-width: 100%;
+}
+
+.probe-label {
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 
 .probe-stat {
@@ -857,22 +842,24 @@ button {
 .chart-readout {
   position: absolute;
   top: 8px;
+  left: var(--readout-position);
   z-index: 1;
-  max-width: calc(100% - 16px);
-  overflow: hidden;
+  width: max-content;
+  max-width: 100%;
   padding: 2px 5px;
   color: #35f477;
   background: #030805e8;
   font-size: 11px;
   font-variant-numeric: tabular-nums;
   pointer-events: none;
-  text-overflow: ellipsis;
-  transform: translateX(-50%);
-  white-space: nowrap;
+  /* Anchor the same fraction of the readout and plot so both edges stay inside the plot. */
+  transform: translateX(calc(-1 * var(--readout-position)));
 }
 
-.chart-readout-item {
-  color: #35f477;
+.chart-readout-item:not([hidden]) {
+  display: inline-block;
+  max-width: 100%;
+  overflow-wrap: anywhere;
 }
 
 .chart-readout-swatch {
@@ -1173,11 +1160,8 @@ button {
 
   .chart-readout {
     position: static;
-    max-width: none;
-    overflow: visible;
     margin-top: 8px;
     transform: none;
-    white-space: normal;
   }
 
   .axis-x span:nth-child(2),

@@ -21,31 +21,11 @@ export const LATENCY_SERIES_COLORS = [
   '#3987e5',
   '#7046c7',
   '#a35229',
+  '#e9bd62',
+  '#52c9d5',
+  '#d778ad',
+  '#a2ae65',
 ] as const;
-
-export type LatencyColorAssignment = ReadonlyMap<string, string>;
-
-/**
- * Produces a unique color for every overlaid target. Task IDs are sorted before
- * allocation, so the result does not depend on API ordering or selected range.
- * Targets beyond the three comparison slots are deliberately returned separately.
- */
-export function assignLatencyColors(taskIds: readonly string[]): {
-  assignments: Map<string, string>;
-  overflowTaskIds: string[];
-} {
-  const assignments = new Map<string, string>();
-  const overflowTaskIds: string[] = [];
-  for (const taskId of [...new Set(taskIds)].sort()) {
-    const color = LATENCY_SERIES_COLORS[assignments.size];
-    if (color) {
-      assignments.set(taskId, color);
-    } else {
-      overflowTaskIds.push(taskId);
-    }
-  }
-  return { assignments, overflowTaskIds };
-}
 
 export type LatencySegment = {
   from: LatencyPoint & { value: number };
@@ -156,22 +136,6 @@ export function latencyStats(points: readonly LatencyPoint[]): LatencyStats {
     jitter: spreadWeight > 0 ? spreadSum / spreadWeight : null,
     loss: probes > 0 ? lostSum / probes : null,
   };
-}
-
-function seriesIndex(taskId: string): number {
-  let hash = 0;
-  for (const character of taskId) {
-    hash = (hash * 31 + character.charCodeAt(0)) | 0;
-  }
-  return Math.abs(hash);
-}
-
-/**
- * A monitoring target keeps its color even if another range changes the order
- * or membership of the returned series.
- */
-export function latencySeriesColor(taskId: string, _allTaskIds: readonly string[] = []): string {
-  return LATENCY_SERIES_COLORS[seriesIndex(taskId) % LATENCY_SERIES_COLORS.length]!;
 }
 
 const indexedPoints = new WeakMap<LatencyPoint[], { point: LatencyPoint; index: number }[]>();

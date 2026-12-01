@@ -7,7 +7,6 @@ import {
   latencyCeiling,
   latencyTicks,
   latencyReadoutEntries,
-  latencySeriesColor,
 } from '../latency';
 import type { LatencyColorAssignment } from '../latencyColors';
 import type { OfflineInterval } from '../statusHistory';
@@ -21,7 +20,6 @@ function svgElement<K extends keyof SVGElementTagNameMap>(tag: K): SVGElementTag
 export type LatencyChartOptions = {
   query: LatencyQuery | null;
   visibleTaskIds: string[];
-  allTaskIds: string[];
   colorAssignments: LatencyColorAssignment;
   labels: Map<string, string>;
   rangeHours: number;
@@ -29,7 +27,7 @@ export type LatencyChartOptions = {
   probeIntervals?: ReadonlyMap<string, number>;
   offline?: readonly OfflineInterval[];
   /** Targets that get a loss lane, hidden ones included so the height never changes. */
-  laneTaskIds?: readonly string[];
+  laneTaskIds: readonly string[];
 };
 
 const LANE_HEIGHT = 5;
@@ -152,7 +150,7 @@ export function renderLatencyChart(container: HTMLElement, options: LatencyChart
   // with non-scaling strokes rather than circles, which would render as ellipses.
   const dotPath = (x: number, y: number): string => `M ${x.toFixed(3)} ${y.toFixed(3)} l 0 0`;
   const markers = new Map<string, SVGPathElement>();
-  const colorOf = (taskId: string): string => options.colorAssignments.get(taskId) ?? latencySeriesColor(taskId, options.allTaskIds);
+  const colorOf = (taskId: string): string => options.colorAssignments.get(taskId) ?? 'currentColor';
   const intervals = new Map(series.map((item) => {
     const interval = item.intervalSeconds ?? options.probeIntervals?.get(item.taskId);
     if (interval && interval > 0) {
@@ -215,7 +213,7 @@ export function renderLatencyChart(container: HTMLElement, options: LatencyChart
 
   // One loss lane per target, in legend order. Loss is drawn in the target's own
   // color, brighter with more loss; hidden targets keep a dimmed lane.
-  const laneTaskIds = options.resource ? [] : options.laneTaskIds ?? series.map((item) => item.taskId);
+  const laneTaskIds = options.resource ? [] : options.laneTaskIds;
   if (laneTaskIds.length > 0) {
     const lanes = document.createElement('div');
     lanes.className = 'loss-lanes';
@@ -283,12 +281,13 @@ export function renderLatencyChart(container: HTMLElement, options: LatencyChart
   const timestampLabel = document.createElement('span');
   timestampLabel.className = 'chart-readout-time';
   const offlineLabel = document.createElement('span');
+  offlineLabel.className = 'chart-readout-item';
   offlineLabel.append(' · ');
   const down = document.createElement('span');
   down.className = 'danger';
   down.textContent = 'offline';
   offlineLabel.append(down);
-  readout.append(timestampLabel, offlineLabel);
+  readout.append(timestampLabel, ' ', offlineLabel);
   const readings = new Map(series.map((lineSeries) => {
     const value = document.createElement('span');
     value.className = 'chart-readout-item';
@@ -297,8 +296,8 @@ export function renderLatencyChart(container: HTMLElement, options: LatencyChart
     swatch.style.backgroundColor = colorOf(lineSeries.taskId);
     swatch.setAttribute('aria-hidden', 'true');
     const label = document.createTextNode('');
-    value.append(swatch, label);
-    readout.append(' · ', value);
+    value.append('· ', swatch, label);
+    readout.append(' ', value);
     return [lineSeries.taskId, label] as const;
   }));
   let lastMinute: number | null = null;
@@ -350,7 +349,7 @@ export function renderLatencyChart(container: HTMLElement, options: LatencyChart
       const loss = entry.value !== null && entry.loss !== null && entry.loss > 0 ? ` ${formatLoss(entry.loss)}` : '';
       updateText(label, `${entry.label} ${reading}${loss}`);
     }
-    readout.style.left = `${ratio * 100}%`;
+    readout.style.setProperty('--readout-position', `${ratio * 100}%`);
     if (readout.hidden) readout.hidden = false;
   };
 

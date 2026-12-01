@@ -1,7 +1,7 @@
 import { updateClass, updateText } from './dom';
 import { formatBytes, formatLoss, formatPercent, formatSpeed, lossTone, metricTone, networkTone } from '../format';
 import type { HistoryMetric, LatencyQuery, NodeState } from '../domain';
-import { LATENCY_RANGES, latencySeriesColor, latencyStats } from '../latency';
+import { LATENCY_RANGES, latencyStats } from '../latency';
 import type { LatencyColorAssignment } from '../latencyColors';
 import { normalizeRegionCode, regionFlagUrl } from '../region';
 import { createTrafficCell } from './traffic';
@@ -29,7 +29,6 @@ export type DetailOptions = {
   displayedHistoryRange: number | null;
   visibleTaskIds: string[];
   colorAssignments: LatencyColorAssignment;
-  overflowTaskIds: string[];
   handlers: DetailHandlers;
 };
 
@@ -238,7 +237,6 @@ function historySignature(options: DetailOptions): string {
     [...options.targets],
     [...options.probeIntervals],
     [...options.colorAssignments],
-    options.overflowTaskIds,
   ]);
 }
 
@@ -346,10 +344,10 @@ export function renderDetailView(container: HTMLElement, options: DetailOptions)
     const button = element('button', `probe${options.visibleTaskIds.includes(taskId) ? ' active' : ''}`);
     button.type = 'button';
     const dot = element('span', 'probe-swatch');
-    dot.style.backgroundColor = options.colorAssignments.get(taskId) ?? latencySeriesColor(taskId, taskIds);
+    dot.style.backgroundColor = colors.get(taskId) ?? '';
     dot.setAttribute('aria-hidden', 'true');
     button.append(dot);
-    const label = element('span');
+    const label = element('span', 'probe-label');
     label.textContent = taskLabels.get(taskId) ?? taskId;
     button.append(label);
     // Range totals: mean of replied probes, ±jitter, loss.
@@ -381,45 +379,17 @@ export function renderDetailView(container: HTMLElement, options: DetailOptions)
   if (displayedRange !== null && options.history) {
     renderLatencyChart(chart, {
       query: options.history,
-      visibleTaskIds: resource ? taskIds : options.visibleTaskIds.filter((taskId) => !options.overflowTaskIds.includes(taskId)),
-      allTaskIds: taskIds,
+      visibleTaskIds: resource ? taskIds : options.visibleTaskIds,
       colorAssignments: colors,
       labels: taskLabels,
       rangeHours: displayedRange,
       probeIntervals: options.probeIntervals,
       offline: options.status.outages ?? [],
       resource,
-      laneTaskIds: taskIds.filter((taskId) => !options.overflowTaskIds.includes(taskId)),
+      laneTaskIds: taskIds,
     });
   }
   latencySection.append(chart);
-
-  const overflowIds = displayedRange === null ? [] : options.overflowTaskIds.filter((taskId) => options.visibleTaskIds.includes(taskId));
-  overflowIds.forEach((taskId) => {
-    const overflow = element('section', 'latency-overflow');
-    const heading = element('h3', 'latency-overflow-title');
-    heading.textContent = `${taskLabels.get(taskId) ?? taskId} latency`;
-    const overflowChart = element('div', 'chart-container latency-overflow-chart');
-    const overflowSeries = options.history?.series.filter((series) => series.taskId === taskId) ?? [];
-    if (displayedRange === null || !options.history || overflowSeries.length === 0) {
-      const empty = element('div', 'chart-message muted');
-      empty.textContent = 'no latency records';
-      overflowChart.append(empty);
-    } else {
-      renderLatencyChart(overflowChart, {
-        query: { ...options.history, series: overflowSeries },
-        visibleTaskIds: [taskId],
-        allTaskIds: [taskId],
-        colorAssignments: new Map([[taskId, latencySeriesColor(taskId)]]) as LatencyColorAssignment,
-        labels: taskLabels,
-        rangeHours: displayedRange,
-        probeIntervals: options.probeIntervals,
-        offline: options.status.outages ?? [],
-      });
-    }
-    overflow.append(heading, overflowChart);
-    latencySection.append(overflow);
-  });
 
   historyView.query = options.history;
   historyView.key = historyKey;

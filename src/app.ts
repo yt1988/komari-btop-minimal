@@ -473,7 +473,7 @@ export function startApp(root: HTMLElement): () => void {
       visible = ids;
     }
     const detailRoute = state.route;
-    const colorPlan = detailRoute.metric ? { assignments: new Map<string, string>(), overflowTaskIds: [] }
+    const colorAssignments = detailRoute.metric ? new Map<string, string>()
       : reconcileLatencyColors(latencyColorRegistry, detailRoute.uuid, ids);
     if (!detailRoute.metric) {
       persistLatencyColors();
@@ -490,8 +490,7 @@ export function startApp(root: HTMLElement): () => void {
       historyRange: state.historyRange,
       displayedHistoryRange: state.displayedHistoryRange,
       visibleTaskIds: visible,
-      colorAssignments: colorPlan.assignments,
-      overflowTaskIds: colorPlan.overflowTaskIds,
+      colorAssignments,
       handlers: {
         onBack: () => {
           navigate({ type: 'nodes' });

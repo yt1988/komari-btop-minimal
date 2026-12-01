@@ -8,7 +8,6 @@ import {
   latencyCeiling,
   latencyTicks,
   parseLatencyRange,
-  latencySeriesColor,
   resolveLatencyTargets,
   toggleVisibleTasks,
 } from '../src/latency';
@@ -17,10 +16,6 @@ import {
   reconcileLatencyColors,
   serializeLatencyColorRegistry,
 } from '../src/latencyColors';
-
-function assignLatencyColors(taskIds: readonly string[]) {
-  return reconcileLatencyColors(new Map(), 'test-node', taskIds);
-}
 
 describe('latency selection and segmentation', () => {
   it('exposes the six exact ranges with 24h as the default', () => {
@@ -50,19 +45,23 @@ describe('latency selection and segmentation', () => {
     expect(latencyCeiling([{ timestamp: 0, value: 201 }])).toBe(300);
   });
 
-  it('assigns three unique stable colors without hash collisions', () => {
+  it('keeps existing colors when a fourth probe joins the chart', () => {
     const registry = new Map();
     const initial = reconcileLatencyColors(registry, 'node-a', ['1', '4', '7']);
-    expect(LATENCY_SERIES_COLORS).toEqual(['#3987e5', '#7046c7', '#a35229']);
-    expect(new Set(initial.assignments.values()).size).toBe(3);
-    expect(reconcileLatencyColors(registry, 'node-a', ['7', '1', '4']).assignments).toEqual(initial.assignments);
-    expect(reconcileLatencyColors(registry, 'node-a', ['1', '7']).assignments.get('1')).toBe(initial.assignments.get('1'));
+    expect([...initial.values()]).toEqual(['#3987e5', '#7046c7', '#a35229']);
+    const extended = reconcileLatencyColors(registry, 'node-a', ['7', '3', '1', '4']);
+    expect(new Set(extended.values()).size).toBe(4);
+    for (const [taskId, color] of initial) expect(extended.get(taskId)).toBe(color);
   });
 
-  it('keeps overflow targets out of the comparison palette', () => {
-    const plan = assignLatencyColors(['1', '4', '7', 'extra']);
-    expect(plan.assignments).toHaveLength(3);
-    expect(plan.overflowTaskIds).toEqual(['extra']);
+  it('assigns colors past the fixed palette and persists those for identified probes', () => {
+    const registry = new Map();
+    const taskIds = Array.from({ length: LATENCY_SERIES_COLORS.length + 4 }, (_, index) => String(index));
+    const colors = reconcileLatencyColors(registry, 'node-a', [...taskIds, 'series-0']);
+    expect(new Set(colors.values()).size).toBe(taskIds.length + 1);
+    const restored = parseLatencyColorRegistry(serializeLatencyColorRegistry(registry));
+    expect(restored.get('node-a')?.has('series-0')).toBe(false);
+    expect(reconcileLatencyColors(restored, 'node-a', [...taskIds.reverse(), 'series-0'])).toEqual(colors);
   });
 
   it('recovers safely from a corrupted persisted color registry', () => {
