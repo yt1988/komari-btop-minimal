@@ -44,6 +44,35 @@ describe('latency cache', () => {
     expect(cache.peek('node', 168)?.query).toEqual(query(168));
   });
 
+  it('releases expired results while keeping newer results for the same node', async () => {
+    let now = 0;
+    const cache = createLatencyCache(async (_uuid, hours) => query(hours), { maxAgeMs: 300, now: () => now });
+    await cache.fetch('node', 1);
+    now = 200;
+    await cache.fetch('node', 24);
+    now = 301;
+    cache.pruneExpired();
+    expect(cache.peek('node', 24)?.query).toEqual(query(24));
+    now = 200;
+    expect(cache.peek('node', 1)).toBeNull();
+  });
+
+  it('limits retained points across series but returns a result too large to cache', async () => {
+    const cache = createLatencyCache(async (_uuid, hours) => ({
+      ...query(hours),
+      series: Array.from({ length: hours }, (_, index) => ({
+        taskId: String(index), label: String(index), points: [{ timestamp: 0, value: 100 }],
+      })),
+    }), { maxPoints: 4 });
+    await cache.fetch('node', 2);
+    await cache.fetch('node', 3);
+    expect(cache.peek('node', 2)).toBeNull();
+    expect(cache.peek('node', 3)?.query.series).toHaveLength(3);
+    expect((await cache.fetch('node', 6)).series).toHaveLength(6);
+    expect(cache.peek('node', 6)).toBeNull();
+    expect(cache.peek('node', 3)?.query.series).toHaveLength(3);
+  });
+
   it('does not cache failures', async () => {
     let fail = true;
     const cache = createLatencyCache(async () => {

@@ -185,11 +185,11 @@ export function updateDetailCore(container: HTMLElement, node: NodeState | null,
   }
 }
 
-function createHistoryView(options: DetailOptions) {
+function createHistoryView(handlers: DetailHandlers) {
   const section = element('section', 'latency');
   const heading = element('div', 'latency-heading');
   const controls = element('div', 'latency-left');
-  const metricMenu = createMetricMenu(options.handlers.onMetricChange);
+  const metricMenu = createMetricMenu(handlers.onMetricChange);
 
   const ranges = element('div', 'range-set');
   ranges.setAttribute('role', 'group');
@@ -198,7 +198,7 @@ function createHistoryView(options: DetailOptions) {
     const button = element('button', 'range');
     button.type = 'button';
     button.textContent = range.label;
-    button.addEventListener('click', () => options.handlers.onRangeChange(range.hours));
+    button.addEventListener('click', () => handlers.onRangeChange(range.hours));
     ranges.append(button);
     return { hours: range.hours, button };
   });
@@ -209,7 +209,7 @@ function createHistoryView(options: DetailOptions) {
   const retry = element('button', 'retry');
   retry.type = 'button';
   retry.textContent = 'retry';
-  retry.addEventListener('click', () => options.handlers.onHistoryRetry());
+  retry.addEventListener('click', handlers.onHistoryRetry);
   notice.append(noticeLabel);
   section.append(heading);
   return {
@@ -286,7 +286,7 @@ export function renderDetailView(container: HTMLElement, options: DetailOptions)
 
   let historyView = historyViews.get(section);
   if (!historyView) {
-    historyView = createHistoryView(options);
+    historyView = createHistoryView(options.handlers);
     historyViews.set(section, historyView);
     section.append(historyView.section);
   }

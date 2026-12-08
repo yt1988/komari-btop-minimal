@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   formatBytes,
   formatPercent,
+  formatRefreshTime,
   formatTraffic,
   formatSpeed,
   metricTone,
@@ -10,6 +11,11 @@ import {
 } from '../src/format';
 
 describe('terminal formatting', () => {
+  it('uses local time with a zero-padded 24-hour refresh timestamp', () => {
+    expect(formatRefreshTime(null)).toBe('last update: --');
+    expect(formatRefreshTime(new Date(2026, 11, 8, 0, 5, 9).getTime())).toBe('last update: 2026/12/08 00:05:09');
+  });
+
   it('formats binary byte values and compact speed units', () => {
     expect(formatBytes(0)).toBe('0 B');
     expect(formatBytes(1024)).toBe('1.0 KiB');

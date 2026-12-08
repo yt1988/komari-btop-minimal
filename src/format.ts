@@ -155,15 +155,12 @@ export function formatDayClock(timestamp: number, now: number): string {
   return `${timestamp < today.getTime() ? '-' : ''}${formatClock(timestamp)}`;
 }
 
-export function formatTimestamp(timestamp: number | null | undefined): string {
-  if (typeof timestamp !== 'number' || !Number.isFinite(timestamp)) {
-    return '--:--:--';
-  }
-  return new Date(timestamp).toLocaleTimeString([], {
-    hour: '2-digit',
-    minute: '2-digit',
-    second: '2-digit',
-    hour12: false,
-  });
+export function formatRefreshTime(timestamp: number | null): string {
+  if (timestamp === null) return 'last update: --';
+  const date = new Date(timestamp);
+  const pad = (part: number): string => String(part).padStart(2, '0');
+  const day = `${date.getFullYear()}/${pad(date.getMonth() + 1)}/${pad(date.getDate())}`;
+  const time = `${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`;
+  return `last update: ${day} ${time}`;
 }
 

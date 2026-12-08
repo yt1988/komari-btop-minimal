@@ -11,7 +11,7 @@ import {
 } from './api/komari';
 import type { HistoryMetric, LatencyQuery, LiveReport, LiveSnapshot, NodeMetadata, NodeState, PingTask } from './domain';
 import { liveReportChanged, reconcileLiveSnapshot } from './live';
-import { formatTimestamp } from './format';
+import { formatRefreshTime } from './format';
 import { parseLatencyRange, resolveLatencyTargets, toggleVisibleTasks } from './latency';
 import {
   parseLatencyColorRegistry,
@@ -24,6 +24,7 @@ import { createLatencyCache } from './latencyCache';
 import { STATUS_FINE_HOURS, STATUS_HISTORY_HOURS, createOutageHistory } from './statusHistory';
 import { setChartOffline } from './views/chart';
 import { dismissMetricMenuOutside, renderDetailView, updateDetailCore } from './views/detail';
+import { updateText } from './views/dom';
 import { renderNodeList, updateNodeRows } from './views/nodes';
 import { renderNodeSwitcher, updateNodeSwitcher } from './views/switcher';
 import type { StatusView } from './views/status';
@@ -96,19 +97,6 @@ function navigate(route: Route): void {
 
 function routeKey(route: Route): string {
   return route.type === 'nodes' ? 'nodes' : `detail:${route.uuid}:${route.metric ?? 'latency'}`;
-}
-
-function formatRefreshTime(timestamp: number | null): string {
-  if (timestamp === null) {
-    return 'last update: --';
-  }
-  const date = new Date(timestamp);
-  const parts = [
-    date.getFullYear(),
-    String(date.getMonth() + 1).padStart(2, '0'),
-    String(date.getDate()).padStart(2, '0'),
-  ];
-  return `last update: ${parts.join('/')} ${formatTimestamp(timestamp)}`;
 }
 
 function latencyTargets(state: ApplicationState, uuid: string): Map<string, string> {
@@ -337,10 +325,7 @@ export function startApp(root: HTMLElement): () => void {
     const staleLabel = state.lastUpdate === null
       ? (chinese ? '等待实时数据' : 'waiting for live data')
       : (chinese ? `数据已过期 · ${seconds} 秒前` : `data stale · ${seconds}s ago`);
-    const text = stale ? staleLabel : formattedUpdate;
-    if (timestamp.textContent !== text) {
-      timestamp.textContent = text;
-    }
+    updateText(timestamp, stale ? staleLabel : formattedUpdate);
     timestamp.classList.toggle('is-stale', stale);
     if (stale && !wasStale) {
       announce(staleLabel);
@@ -992,7 +977,10 @@ export function startApp(root: HTMLElement): () => void {
   void refreshMetadata();
   const refreshTimer = setInterval(tick, LIVE_REFRESH_MS);
   const timestampTimer = setInterval(updateTimestamp, 1000);
-  const metadataTimer = setInterval(() => void refreshMetadata(), METADATA_REFRESH_MS);
+  const metadataTimer = setInterval(() => {
+    for (const cache of Object.values(historyCaches)) cache.pruneExpired();
+    void refreshMetadata();
+  }, METADATA_REFRESH_MS);
 
   return () => {
     stopped = true;

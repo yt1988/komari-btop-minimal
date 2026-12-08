@@ -9,6 +9,8 @@ export type LatencyCache = {
   fetch: (uuid: string, hours: number) => Promise<LatencyQuery>;
   /** Warms the cache unless it already holds a result younger than `freshMs`. */
   prefetch: (uuid: string, hours: number, freshMs: number, onError?: (error: unknown) => void) => void;
+  /** Releases expired results even if their node or range is never opened again. */
+  pruneExpired: () => void;
   cancelExcept: (uuid?: string, hours?: number) => void;
 };
 
@@ -19,19 +21,40 @@ export type LatencyCache = {
  */
 export function createLatencyCache(
   load: LatencyLoader,
-  options: { maxAgeMs?: number; maxEntries?: number; now?: () => number } = {},
+  options: { maxAgeMs?: number; maxEntries?: number; maxPoints?: number; now?: () => number } = {},
 ): LatencyCache {
   const maxAgeMs = options.maxAgeMs ?? 5 * 60_000;
   const maxEntries = options.maxEntries ?? 24;
+  // The API can return up to 480 points per series. Multi-probe queries use
+  // more of the cache than single-series queries.
+  const maxPoints = options.maxPoints ?? maxEntries * 480;
   const now = options.now ?? Date.now;
-  const entries = new Map<string, { query: LatencyQuery; at: number }>();
+  const entries = new Map<string, { query: LatencyQuery; at: number; points: number }>();
   const inflight = new Map<string, { request: Promise<LatencyQuery>; controller: AbortController }>();
   const key = (uuid: string, hours: number): string => `${uuid}:${hours}`;
+  let cachedPoints = 0;
+
+  const remove = (id: string): void => {
+    const entry = entries.get(id);
+    if (!entry) return;
+    cachedPoints -= entry.points;
+    entries.delete(id);
+  };
+
+  const pruneExpired = (at = now()): void => {
+    for (const [id, entry] of entries) {
+      if (at - entry.at > maxAgeMs) remove(id);
+    }
+  };
 
   const peek: LatencyCache['peek'] = (uuid, hours) => {
-    const entry = entries.get(key(uuid, hours));
-    const ageMs = entry ? now() - entry.at : Infinity;
-    return entry && ageMs <= maxAgeMs ? { query: entry.query, ageMs } : null;
+    const id = key(uuid, hours);
+    const entry = entries.get(id);
+    if (!entry) return null;
+    const ageMs = now() - entry.at;
+    if (ageMs <= maxAgeMs) return { query: entry.query, ageMs };
+    remove(id);
+    return null;
   };
 
   const fetch: LatencyCache['fetch'] = (uuid, hours) => {
@@ -43,11 +66,16 @@ export function createLatencyCache(
     const controller = new AbortController();
     const request = load(uuid, hours, controller.signal).then((query) => {
       controller.signal.throwIfAborted();
-      entries.delete(id);
-      entries.set(id, { query, at: now() });
+      const at = now();
+      pruneExpired(at);
+      remove(id);
+      const points = query.series.reduce((count, series) => count + series.points.length, 0);
+      if (points > maxPoints) return query;
+      entries.set(id, { query, at, points });
+      cachedPoints += points;
       // Maps keep insertion order, so the first key is the least recently stored.
-      while (entries.size > maxEntries) {
-        entries.delete(entries.keys().next().value!);
+      while (entries.size > maxEntries || cachedPoints > maxPoints) {
+        remove(entries.keys().next().value!);
       }
       return query;
     }).catch((error: unknown) => {
@@ -76,5 +104,5 @@ export function createLatencyCache(
     }
   };
 
-  return { peek, fetch, prefetch, cancelExcept };
+  return { peek, fetch, prefetch, pruneExpired, cancelExcept };
 }
