@@ -22,8 +22,8 @@ body {
   min-height: 100vh;
   margin: 0;
   overflow-x: clip;
-  background: #030805;
-  background-image: repeating-linear-gradient(to bottom, rgba(255, 255, 255, 0.018) 0, rgba(255, 255, 255, 0.018) 1px, transparent 1px, transparent 3px);
+  /* A bitmap tile avoids repeated gradient color conversion in Safari. */
+  background: #030805 url('./assets/scanlines.png?no-inline') repeat;
   color: #35f477;
 }
 
