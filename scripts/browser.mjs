@@ -123,13 +123,15 @@ try {
       return fetchOriginal(input,init);
     };
   }, {count:Number(process.env.NODES || 16),stress});
+  let flagRequests = 0;
   await page.route(pageUrl+'/**', async route => {
     const path=new URL(route.request().url()).pathname;
     if (path==='/api/public') return route.fulfill({json:{status:'success',data:{sitename:'Soak'}}});
+    if (path.startsWith('/flags/')) flagRequests++;
     const file=path==='/'||path.startsWith('/nodes/') ? 'index.html' : path.slice(1);
     const type={html:'text/html',js:'application/javascript',css:'text/css',png:'image/png',svg:'image/svg+xml'}[file.split('.').pop()];
     if (!type) return route.fulfill({status:404});
-    return route.fulfill({body:await readFile(new URL(dir+file,import.meta.url)),contentType:type});
+    return route.fulfill({headers:{'cache-control':'no-store'},body:await readFile(new URL(dir+file,import.meta.url)),contentType:type});
   });
   page.setDefaultTimeout(4000);
   await page.goto(pageUrl+(scenario==='detail'?'/nodes/node-0':'/'));
@@ -195,6 +197,7 @@ try {
       await page.clock.runFor(121000);
       assert.equal(await page.locator('.graph').getAttribute('data-inspected-timestamp'),stamp);
       await page.keyboard.press('3');
+      assert(await page.evaluate(()=>!document.querySelector('.history-metric').matches(':focus')));
       await page.locator('.byte-graph').waitFor();
       assert.equal(await page.locator('.graph').getAttribute('data-inspected-timestamp'),stamp);
       assert.match(await page.locator('.probe-set').textContent(),/MAX/);
@@ -215,6 +218,11 @@ try {
         await page.locator('.graph').waitFor();
       }
     } else {
+      const hint = page.getByRole('button',{name:'Keyboard shortcuts'});
+      assert(await hint.isVisible());
+      await hint.evaluate(button=>button.click());
+      assert(await page.locator('dialog').isVisible());
+      await page.keyboard.press('Escape');
       await page.keyboard.press('?');
       assert(await page.locator('dialog').isVisible());
       await page.keyboard.press('Escape');
@@ -229,6 +237,25 @@ try {
       await page.evaluate(()=>window.freeze=false);
       await page.clock.runFor(3000);
       assert.equal(await page.locator('.alerts button').count(),0);
+      const loaded = () => page.evaluate(()=>Promise.all(Array.from(document.images, image=>image.decode())));
+      await loaded();
+      const before = flagRequests;
+      for (let cycle=0;cycle<3;cycle++) {
+        await page.locator('.node-name').first().evaluate(button=>button.click());
+        assert(await hint.isVisible());
+        await loaded();
+        for (const [key, name] of [['1','CPU'],['2','MEM'],['3','NETWORK'],['4','LATENCY']]) {
+          await page.keyboard.press(key);
+          const trigger = page.locator('.history-metric');
+          assert((await trigger.textContent()).startsWith(name));
+          assert(await trigger.evaluate(el=>!el.matches(':focus') && getComputedStyle(el).textDecorationLine==='none'));
+        }
+        await page.keyboard.press('j');
+        await loaded();
+        await page.keyboard.press('Escape');
+        await loaded();
+      }
+      assert.equal(flagRequests,before,'list/detail routes should reuse loaded flags');
       await page.keyboard.press('/');
       await page.keyboard.type('Node 5');
       await page.keyboard.press('Enter');

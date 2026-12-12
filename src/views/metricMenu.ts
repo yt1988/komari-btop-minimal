@@ -7,6 +7,8 @@ const metricLabels: Record<HistoryMetric, string> = {
   latency: 'LATENCY',
 };
 
+export const metricOrder = Object.keys(metricLabels) as HistoryMetric[];
+
 export function createMetricMenu(onSelect: (metric: HistoryMetric) => void) {
   const element = document.createElement('div');
   element.className = 'history-metric-control';
@@ -40,7 +42,7 @@ export function createMetricMenu(onSelect: (metric: HistoryMetric) => void) {
     trigger.setAttribute('aria-expanded', 'false');
   };
 
-  const options = (Object.keys(metricLabels) as HistoryMetric[]).map((metric) => {
+  const options = metricOrder.map((metric) => {
     const button = document.createElement('button');
     button.className = 'history-metric-option';
     button.type = 'button';

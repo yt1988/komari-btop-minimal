@@ -1,6 +1,7 @@
 import { updateClass, updateText } from './dom';
 import type { NodeState } from '../domain';
-import { normalizeRegionCode, regionFlagUrl } from '../region';
+import { normalizeRegionCode } from '../region';
+import { takeFlag, releaseFlags } from './flags';
 
 export type NodeSwitcherHandlers = {
   onSelect: (uuid: string) => void;
@@ -10,20 +11,7 @@ export type NodeSwitcherHandlers = {
 
 function flag(region: string): HTMLImageElement | HTMLSpanElement {
   const code = normalizeRegionCode(region);
-  if (!code) {
-    return document.createElement('span');
-  }
-  const image = document.createElement('img');
-  image.className = 'node-flag';
-  image.src = regionFlagUrl(code);
-  image.alt = '';
-  image.addEventListener('error', () => {
-    if (image.dataset.fallback !== 'true') {
-      image.dataset.fallback = 'true';
-      image.src = regionFlagUrl('');
-    }
-  });
-  return image;
+  return code ? takeFlag(code, 'menu') : document.createElement('span');
 }
 
 function updateLiveness(item: HTMLElement, dot: HTMLElement, node: NodeState): void {
@@ -52,6 +40,7 @@ export function updateNodeSwitcher(list: HTMLElement, nodes: readonly NodeState[
   const visible = new Set(nodes.map(({ metadata }) => metadata.uuid));
   for (const [uuid, item] of view.items) {
     if (visible.has(uuid)) continue;
+    releaseFlags(item.button);
     item.button.remove();
     view.items.delete(uuid);
   }

@@ -1,9 +1,16 @@
+import { LATENCY_RANGES } from '../latency';
+import type { HistoryMetric } from '../domain';
+import { metricOrder } from './metricMenu';
 import type { ChartCursor } from './chart';
 import type { Route } from '../router';
 
 type Controls = {
   ready(): boolean;
   route(): Route;
+  selectMetric(metric: HistoryMetric): void;
+  selectRange(hours: number): void;
+  hours(): number;
+  back(): void;
   switchBy(delta: number): void;
   menu(): HTMLElement | null;
   closeMenu(): void;
@@ -24,9 +31,44 @@ export function installShortcuts(root: HTMLElement, controls: Controls) {
   const help = document.createElement('dialog');
   help.className = 'shortcuts';
   help.setAttribute('aria-label', 'Keyboard shortcuts');
-  help.innerHTML = '<button type="button" aria-label="Close">×</button><strong>keys</strong><pre>/       search nodes\n↑ ↓     select node\nEnter   open node\nJ K     next / previous node\n1 2     CPU / MEM\n3 4     NETWORK / LATENCY\n← →     history range\nclick   lock / unlock time\nEsc     cancel / back\n?       keyboard help</pre>';
+  help.id = 'shortcut-help';
+  help.innerHTML = `
+    <button type="button" aria-label="Close">×</button>
+    <strong>shortcuts</strong>
+    <dl>
+      <dt>/</dt><dd>search nodes</dd>
+      <dt>↑ ↓</dt><dd>select node</dd>
+      <dt>Enter</dt><dd>open node</dd>
+      <dt>J K</dt><dd>next / previous node</dd>
+      <dt>1 2</dt><dd>CPU / MEM</dd>
+      <dt>3 4</dt><dd>NETWORK / LATENCY</dd>
+      <dt>← →</dt><dd>history range</dd>
+      <dt>tap</dt><dd>pin / release time</dd>
+      <dt>Esc</dt><dd>cancel / back</dd>
+      <dt>?</dt><dd>shortcuts</dd>
+    </dl>`;
   root.append(help);
+  const hint = document.createElement('button');
+  hint.className = 'shortcut-hint';
+  hint.type = 'button';
+  hint.setAttribute('aria-label', 'Keyboard shortcuts');
+  hint.setAttribute('aria-controls', help.id);
+  hint.setAttribute('aria-haspopup', 'dialog');
+  hint.setAttribute('aria-keyshortcuts', '?');
+  hint.textContent = '? keys';
+  root.querySelector('.header-tools')!.append(hint);
+  const showHelp = () => {
+    if (controls.menu()) controls.closeMenu();
+    help.showModal();
+  };
+  hint.hidden = true;
+  hint.onclick = showHelp;
   help.querySelector('button')!.onclick = () => help.close();
+  help.addEventListener('click', event => {
+    if (event.target !== help) return;
+    const rect = help.getBoundingClientRect();
+    if (event.clientX < rect.left || event.clientX > rect.right || event.clientY < rect.top || event.clientY > rect.bottom) help.close();
+  });
   search.oninput = controls.render;
   const names = () => Array.from(root.querySelectorAll<HTMLButtonElement>('.row .node-name'));
   let scroll = 0;
@@ -72,7 +114,7 @@ export function installShortcuts(root: HTMLElement, controls: Controls) {
     }
     if (target instanceof HTMLElement && target !== search && target.closest('input, textarea, select, [contenteditable], [role="menu"]')) return;
     if (target === search && !['Escape', 'Enter', 'ArrowUp', 'ArrowDown'].includes(key)) return;
-    if (key === '?') help.showModal();
+    if (key === '?') showHelp();
     else if (route.type === 'nodes') {
       if (key === '/') {
         openSearch();
@@ -90,19 +132,22 @@ export function installShortcuts(root: HTMLElement, controls: Controls) {
       if (controls.cursor.locked !== null) {
         controls.cursor.release?.();
         controls.cursor.locked = null;
-      } else root.querySelector<HTMLButtonElement>('.back')?.click();
+      } else controls.back();
     } else if (key === 'j' || key === 'k') controls.switchBy(key === 'j' ? 1 : -1);
-    else if (/^[1-4]$/.test(key)) root.querySelectorAll<HTMLButtonElement>('.history-metric-option')[Number(key) - 1]?.click();
-    else if (key === 'ArrowLeft' || key === 'ArrowRight') {
-      const ranges = Array.from(root.querySelectorAll<HTMLButtonElement>('.range'));
-      const i = ranges.findIndex(button => button.getAttribute('aria-pressed') === 'true');
-      if (i >= 0 && i < ranges.length) ranges[i + (key === 'ArrowLeft' ? -1 : 1)]?.click();
+    else if (/^[1-4]$/.test(key)) {
+      const metric = metricOrder[Number(key) - 1];
+      if (metric) controls.selectMetric(metric);
+    } else if (key === 'ArrowLeft' || key === 'ArrowRight') {
+      const index = LATENCY_RANGES.findIndex(range => range.hours === controls.hours());
+      const range = LATENCY_RANGES[index + (key === 'ArrowLeft' ? -1 : 1)];
+      if (range) controls.selectRange(range.hours);
     } else return;
     event.preventDefault();
   }
   document.addEventListener('keydown', keydown);
   return {
     sync() {
+      hint.hidden = !controls.ready();
       toggle.disabled = !controls.ready() || controls.route().type !== 'nodes';
     },
     term: () => search.value,
@@ -122,6 +167,7 @@ export function installShortcuts(root: HTMLElement, controls: Controls) {
       document.removeEventListener('keydown', keydown);
       toggle.onclick = null;
       search.remove();
+      hint.remove();
       help.remove();
     },
   };

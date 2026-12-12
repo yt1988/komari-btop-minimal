@@ -1,3 +1,4 @@
+import { clearFlags, releaseFlags } from './views/flags';
 import { installShortcuts } from './views/shortcuts';
 import { type ChartCursor } from './views/chart';
 import { healthMonitor, issue, type Issue } from './health';
@@ -11,7 +12,7 @@ import {
   isAccessDenied,
   type LiveSocketStatus,
 } from './api/komari';
-import type { LatencyQuery, LiveReport, LiveSnapshot, NodeMetadata, NodeState, PingTask } from './domain';
+import type { HistoryMetric, LatencyQuery, LiveReport, LiveSnapshot, NodeMetadata, NodeState, PingTask } from './domain';
 import { liveReportChanged, reconcileLiveSnapshot } from './live';
 import { formatRefreshTime } from './format';
 import { parseLatencyRange, resolveLatencyTargets, toggleVisibleTasks } from './latency';
@@ -101,7 +102,7 @@ export function startApp(root: HTMLElement): () => void {
   if (migratedPath !== null) {
     window.history.replaceState(null, '', migratedPath);
   }
-  root.innerHTML = '<div class="terminal"><header class="header"><div><span class="prompt" data-role="site-name">Komari</span>:~$ <button class="search-toggle" type="button" aria-label="Search nodes">nodes</button></div><div class="header-right" data-role="last-update">last update: --</div><div class="header-live" data-role="live-status" aria-live="polite" aria-atomic="true"></div></header><main data-role="page"></main></div>';
+  root.innerHTML = '<div class="terminal"><header class="header"><div><span class="prompt" data-role="site-name">Komari</span>:~$ <button class="search-toggle" type="button" aria-label="Search nodes">nodes</button></div><div class="header-tools"><div class="header-right" data-role="last-update">last update: --</div></div><div class="header-live" data-role="live-status" aria-live="polite" aria-atomic="true"></div></header><main data-role="page"></main></div>';
   const page = root.querySelector<HTMLElement>('[data-role="page"]');
   const timestamp = root.querySelector<HTMLElement>('[data-role="last-update"]');
   const siteName = root.querySelector<HTMLElement>('[data-role="site-name"]');
@@ -426,6 +427,18 @@ export function startApp(root: HTMLElement): () => void {
     return request;
   };
 
+  const selectMetric = (metric: HistoryMetric) => {
+    if (state.route.type !== 'detail' || metric === (state.route.metric ?? 'latency')) return;
+    navigate({ ...state.route, metric: metric === 'latency' ? undefined : metric });
+  };
+
+  const selectRange = (hours: number) => {
+    if (state.route.type !== 'detail' || state.historyRange === hours) return;
+    state.historyRange = hours;
+    storeLatencyRange(hours);
+    loadHistory(state.route.uuid, state.route.metric ?? 'latency', hours);
+  };
+
   const render = (): void => {
     state.route = currentRoute();
     shortcuts.sync();
@@ -485,19 +498,8 @@ export function startApp(root: HTMLElement): () => void {
         onBack: () => {
           navigate({ type: 'nodes' });
         },
-        onMetricChange: (metric) => {
-          if (state.route.type === 'detail' && metric !== (state.route.metric ?? 'latency')) {
-            navigate({ type: 'detail', uuid: state.route.uuid, metric: metric === 'latency' ? undefined : metric });
-          }
-        },
-        onRangeChange: (hours) => {
-          if (state.route.type !== 'detail' || state.historyRange === hours) {
-            return;
-          }
-          state.historyRange = hours;
-          storeLatencyRange(hours);
-          loadHistory(state.route.uuid, state.route.metric ?? 'latency', hours);
-        },
+        onMetricChange: selectMetric,
+        onRangeChange: selectRange,
         onHistoryRetry: () => {
           loadHistory(detailRoute.uuid, detailRoute.metric ?? 'latency', state.historyRange, true);
         },
@@ -538,6 +540,7 @@ export function startApp(root: HTMLElement): () => void {
     if (!switcher) {
       return;
     }
+    releaseFlags(switcher);
     switcher.remove();
     switcher = null;
     const trigger = page.querySelector<HTMLButtonElement>('[data-role="node-switch"]');
@@ -625,6 +628,10 @@ export function startApp(root: HTMLElement): () => void {
     closeMenu: () => closeSwitcher(true),
     cursor,
     render,
+    selectMetric,
+    selectRange,
+    hours: () => state.historyRange,
+    back: () => navigate({ type: 'nodes' }),
     switchBy: delta => {
       const route = state.route;
       if (route.type !== 'detail') return;
@@ -694,6 +701,7 @@ export function startApp(root: HTMLElement): () => void {
     filter = null;
     state.selectedGroup = 'all';
     shortcuts.reset();
+    clearFlags();
     cursor.locked = null;
     cursor.release = undefined;
     updateTitle();
@@ -983,6 +991,7 @@ export function startApp(root: HTMLElement): () => void {
     document.removeEventListener('pointerdown', handleMetricPointerDown);
     document.removeEventListener('mousedown', handleDocumentMouseDown);
     shortcuts.dispose();
+    clearFlags();
     document.title = initialTitle;
   };
 }

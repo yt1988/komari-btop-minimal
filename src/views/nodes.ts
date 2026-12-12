@@ -1,6 +1,7 @@
 import { updateClass, updateText } from './dom';
 import { formatPercent, formatSpeed, networkTone, cachedScaled, progressBar } from '../format';
-import { normalizeRegionCode, regionFlagUrl } from '../region';
+import { normalizeRegionCode } from '../region';
+import { takeFlag, releaseFlags } from './flags';
 import type { NodeState } from '../domain';
 import { issue, type Issue } from '../health';
 import { createTrafficCell } from './traffic';
@@ -19,21 +20,6 @@ function element<K extends keyof HTMLElementTagNameMap>(tag: K, className?: stri
     node.className = className;
   }
   return node;
-}
-
-function regionFlag(code: string): HTMLImageElement {
-  const flag = element('img', 'node-flag');
-  flag.src = regionFlagUrl(code);
-  flag.alt = `${code} flag`;
-  flag.title = code;
-  flag.addEventListener('error', () => {
-    if (flag.dataset.fallback === 'true') {
-      return;
-    }
-    flag.dataset.fallback = 'true';
-    flag.src = regionFlagUrl('');
-  });
-  return flag;
 }
 
 function createResourceCell(label: string) {
@@ -153,7 +139,7 @@ function createNodeRow(uuid: string, handlers: NodeListHandlers): NodeRow {
     const code = normalizeRegionCode(node.metadata.region);
     if ((flag?.title ?? '') !== code) {
       flag?.remove();
-      flag = code ? regionFlag(code) : null;
+      flag = code ? takeFlag(code, 'list') : null;
       if (flag) {
         name.before(flag);
       }
@@ -215,6 +201,7 @@ function renderFilters(filters: HTMLElement, groups: string[], selectedGroup: st
 }
 
 function createNodeList(container: HTMLElement) {
+  releaseFlags(container);
   const section = element('section', 'nodes');
   const command = element('div', 'command');
   const filters = element('div', 'filters');
@@ -307,6 +294,7 @@ export function renderNodeList(
   const visibleIds = new Set(visible.map((node) => node.metadata.uuid));
   for (const [uuid, entry] of rows) {
     if (!visibleIds.has(uuid)) {
+      releaseFlags(entry.row);
       entry.row.remove();
       rows.delete(uuid);
     }

@@ -5,7 +5,8 @@ import { formatBytes, formatLoss, formatPercent, formatSpeed, lossTone, networkT
 import type { HistoryMetric, LatencyQuery, NodeState } from '../domain';
 import { LATENCY_RANGES, latencyStats } from '../latency';
 import type { LatencyColorAssignment } from '../latencyColors';
-import { normalizeRegionCode, regionFlagUrl } from '../region';
+import { normalizeRegionCode } from '../region';
+import { takeFlag, releaseFlags } from './flags';
 import { createTrafficCell } from './traffic';
 import { createMetricMenu } from './metricMenu';
 import { renderLatencyChart, setChartOffline } from './chart';
@@ -74,16 +75,7 @@ function updateDetailName(container: HTMLElement, node: NodeState | null): void 
   if ((flag?.title ?? '') === code) return;
   flag?.remove();
   if (!code) return;
-  const region = element('img', 'detail-flag');
-  region.src = regionFlagUrl(code);
-  region.alt = `${code} flag`;
-  region.title = code;
-  region.addEventListener('error', () => {
-    if (region.dataset.fallback === 'true') return;
-    region.dataset.fallback = 'true';
-    region.src = regionFlagUrl('');
-  });
-  name.before(region);
+  name.before(takeFlag(code, 'detail'));
 }
 
 function createMetricRow() {
@@ -273,6 +265,7 @@ export function renderDetailView(container: HTMLElement, options: DetailOptions)
   if (section && existingCore && existingCore.dataset.node === key) {
     updateDetailCore(existingCore, options.node, options.status);
   } else {
+    releaseFlags(container);
     section = element('section', 'detail');
     const core = element('div', 'detail-core');
     core.dataset.node = key;
