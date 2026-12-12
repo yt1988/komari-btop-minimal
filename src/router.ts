@@ -49,3 +49,16 @@ export function legacyRoutePath(hash: string): string | null {
   const route = parseHash(hash);
   return route ? routePath(route) : null;
 }
+
+export function currentRoute(): Route {
+  return parseRoute(window.location.pathname, window.location.hash, window.location.search);
+}
+
+export function navigate(route: Route): void {
+  window.history.pushState(null, '', routePath(route));
+  window.dispatchEvent(new PopStateEvent('popstate'));
+}
+
+export function routeKey(route: Route): string {
+  return route.type === 'nodes' ? 'nodes' : `detail:${route.uuid}:${route.metric ?? 'latency'}`;
+}

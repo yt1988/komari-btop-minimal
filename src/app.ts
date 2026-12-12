@@ -1,15 +1,17 @@
+import { installShortcuts } from './views/shortcuts';
+import { type ChartCursor } from './views/chart';
+import { healthMonitor, issue, type Issue } from './health';
+import { createHistoryController } from './historyController';
 import {
   createLiveSocket,
-  fetchLatency,
   fetchLoadRecordTimes,
   fetchNodeMetadata,
   fetchPingTasks,
   fetchPublicSettings,
-  fetchResourceHistory,
   isAccessDenied,
   type LiveSocketStatus,
 } from './api/komari';
-import type { HistoryMetric, LatencyQuery, LiveReport, LiveSnapshot, NodeMetadata, NodeState, PingTask } from './domain';
+import type { LatencyQuery, LiveReport, LiveSnapshot, NodeMetadata, NodeState, PingTask } from './domain';
 import { liveReportChanged, reconcileLiveSnapshot } from './live';
 import { formatRefreshTime } from './format';
 import { parseLatencyRange, resolveLatencyTargets, toggleVisibleTasks } from './latency';
@@ -19,8 +21,7 @@ import {
   serializeLatencyColorRegistry,
   type NodeLatencyColorRegistry,
 } from './latencyColors';
-import { legacyRoutePath, parseRoute as parseBrowserRoute, routePath, type Route } from './router';
-import { createLatencyCache } from './latencyCache';
+import { legacyRoutePath, currentRoute, navigate, routeKey, type Route } from './router';
 import { STATUS_FINE_HOURS, STATUS_HISTORY_HOURS, createOutageHistory } from './statusHistory';
 import { setChartOffline } from './views/chart';
 import { dismissMetricMenuOutside, renderDetailView, updateDetailCore } from './views/detail';
@@ -30,7 +31,7 @@ import { renderNodeSwitcher, updateNodeSwitcher } from './views/switcher';
 import type { StatusView } from './views/status';
 
 const DEFAULT_LATENCY_HOURS = 24;
-const HISTORY_REFRESH_MS = 60_000;
+const TASK_TTL = 5 * 60_000;
 const LIVE_REFRESH_MS = 3000;
 const LIVE_STALE_MS = 3 * LIVE_REFRESH_MS;
 const METADATA_REFRESH_MS = 60_000;
@@ -86,19 +87,6 @@ function clearLegacyNodeCache(): void {
   }
 }
 
-function currentRoute(): Route {
-  return parseBrowserRoute(window.location.pathname, window.location.hash, window.location.search);
-}
-
-function navigate(route: Route): void {
-  window.history.pushState(null, '', routePath(route));
-  window.dispatchEvent(new PopStateEvent('popstate'));
-}
-
-function routeKey(route: Route): string {
-  return route.type === 'nodes' ? 'nodes' : `detail:${route.uuid}:${route.metric ?? 'latency'}`;
-}
-
 function latencyTargets(state: ApplicationState, uuid: string): Map<string, string> {
   const series = state.route.type === 'detail' && !state.route.metric ? state.history?.series ?? [] : [];
   return resolveLatencyTargets(state.tasks, state.tasksReady, uuid, series);
@@ -113,7 +101,7 @@ export function startApp(root: HTMLElement): () => void {
   if (migratedPath !== null) {
     window.history.replaceState(null, '', migratedPath);
   }
-  root.innerHTML = '<div class="terminal"><header class="header"><div><span class="prompt" data-role="site-name">Komari</span>:~$ nodes</div><div class="header-right" data-role="last-update">last update: --</div><div class="header-live" data-role="live-status" aria-live="polite" aria-atomic="true"></div></header><main data-role="page"></main></div>';
+  root.innerHTML = '<div class="terminal"><header class="header"><div><span class="prompt" data-role="site-name">Komari</span>:~$ <button class="search-toggle" type="button" aria-label="Search nodes">nodes</button></div><div class="header-right" data-role="last-update">last update: --</div><div class="header-live" data-role="live-status" aria-live="polite" aria-atomic="true"></div></header><main data-role="page"></main></div>';
   const page = root.querySelector<HTMLElement>('[data-role="page"]');
   const timestamp = root.querySelector<HTMLElement>('[data-role="last-update"]');
   const siteName = root.querySelector<HTMLElement>('[data-role="site-name"]');
@@ -136,6 +124,19 @@ export function startApp(root: HTMLElement): () => void {
   const startedAt = Date.now();
   clearLegacyNodeCache();
 
+  const health = healthMonitor();
+  const cursor: ChartCursor = { locked: null };
+  let filter: Issue | null = null;
+  let tasksAt = 0;
+  const initialTitle = document.title;
+  const updateTitle = () => {
+    const nodes = state.nodes;
+    const relevant = state.route.type === 'detail' ? [state.route.uuid] : nodes.map(n => n.uuid);
+    const offline = relevant.filter(id => knownOnlineState.has(id) && !state.online.has(id)).length;
+    const warnings = relevant.filter(id => issue(health.get(id))).length;
+    const title = (offline + warnings ? `(${offline + warnings}) ` : '') + (siteNameLoaded ? siteName.textContent : initialTitle);
+    if (document.title !== title) document.title = title;
+  };
   const initialRoute = currentRoute();
   const state: ApplicationState = {
     nodes: [],
@@ -164,20 +165,10 @@ export function startApp(root: HTMLElement): () => void {
   let siteNameLoaded = false;
   let siteController: AbortController | null = null;
   let tasksController: AbortController | null = null;
-  let historyPending = false;
   let statusController: AbortController | null = null;
   let statusRequestId = 0;
   let statusRefreshTimer: ReturnType<typeof setTimeout> | null = null;
   let statusCoarseAt = 0;
-  const newHistoryCaches = () => ({
-    latency: createLatencyCache(fetchLatency),
-    cpu: createLatencyCache((uuid, hours, signal) => fetchResourceHistory(uuid, hours, 'cpu', signal)),
-    mem: createLatencyCache((uuid, hours, signal) => fetchResourceHistory(uuid, hours, 'mem', signal)),
-    network: createLatencyCache((uuid, hours, signal) => fetchResourceHistory(uuid, hours, 'network', signal)),
-  });
-  let historyCaches = newHistoryCaches();
-  let historyRequestId = 0;
-  let historyRefreshTimer: ReturnType<typeof setTimeout> | null = null;
   let metadataController: AbortController | null = null;
   let metadataRequestId = 0;
   let stopped = false;
@@ -210,6 +201,7 @@ export function startApp(root: HTMLElement): () => void {
     const report = state.reports.get(metadata.uuid) ?? null;
     return {
       metadata,
+      health: health.get(metadata.uuid),
       live,
       online: !live || state.online.has(metadata.uuid),
       report,
@@ -365,6 +357,7 @@ export function startApp(root: HTMLElement): () => void {
       if (!controller.signal.aborted && !stopped) {
         siteName.textContent = settings.siteName;
         siteNameLoaded = true;
+        updateTitle();
       }
     } catch {
     } finally {
@@ -373,7 +366,12 @@ export function startApp(root: HTMLElement): () => void {
   };
 
   const nodeHandlers = {
+    onIssue: (id: Issue) => {
+      filter = filter === id ? null : id;
+      render();
+    },
     onGroupSelect: (group: string) => {
+      filter = null;
       state.selectedGroup = group;
       render();
     },
@@ -382,15 +380,16 @@ export function startApp(root: HTMLElement): () => void {
     },
     // Hovering a node name warms what its detail page needs first.
     onNodeIntent: (uuid: string) => {
-      if (stopped || historyPending || state.metadataStatus !== 'ready' || !metadataByUuid.has(uuid)) return;
+      if (stopped || history.pending() || state.metadataStatus !== 'ready' || !metadataByUuid.has(uuid)) return;
       const hours = state.route.type === 'detail' ? state.historyRange : storedLatencyRange();
-      historyCaches.latency.prefetch(uuid, hours, HISTORY_REFRESH_MS, recheckAccess);
-      void ensurePingTasks();
+      const metric = state.route.type === 'detail' ? state.route.metric ?? 'latency' : 'latency';
+      history.prefetch(metric, uuid, hours);
+      if (metric === 'latency') void ensurePingTasks();
     },
   };
 
   const ensurePingTasks = (): Promise<PingTask[]> => {
-    if (state.tasksReady) {
+    if (state.tasksReady && Date.now() - tasksAt < TASK_TTL) {
       return Promise.resolve(state.tasks);
     }
     if (pingTasksRequest !== null) {
@@ -400,9 +399,11 @@ export function startApp(root: HTMLElement): () => void {
     tasksController = controller;
     const request = fetchPingTasks(controller.signal).then((tasks) => {
       if (!stopped && pingTasksRequest === request) {
+        tasksAt = Date.now();
+        const changed = !state.tasksReady || JSON.stringify(tasks) !== JSON.stringify(state.tasks);
         state.tasks = tasks;
         state.tasksReady = true;
-        if (state.route.type === 'detail') {
+        if (changed && state.route.type === 'detail' && !state.route.metric) {
           render();
         }
       }
@@ -427,6 +428,7 @@ export function startApp(root: HTMLElement): () => void {
 
   const render = (): void => {
     state.route = currentRoute();
+    shortcuts.sync();
     updateTimestamp();
     if (stopped || state.metadataStatus === 'loading') return;
     if (state.metadataStatus === 'denied') {
@@ -445,7 +447,9 @@ export function startApp(root: HTMLElement): () => void {
       return;
     }
     if (state.route.type === 'nodes') {
-      renderNodeList(page, getNodeStates(), state.selectedGroup, nodeHandlers);
+      const nodes = getNodeStates();
+      if (filter && !nodes.some(n => filter === 'offline' ? n.live && !n.online : issue(n.health))) filter = null;
+      renderNodeList(page, nodes, state.selectedGroup, nodeHandlers, shortcuts.term(), filter);
       return;
     }
 
@@ -465,6 +469,7 @@ export function startApp(root: HTMLElement): () => void {
     }
     const node = getCurrentNode();
     renderDetailView(page, {
+      cursor,
       node,
       status: getStatusView(node),
       metric: detailRoute.metric ?? 'latency',
@@ -506,70 +511,11 @@ export function startApp(root: HTMLElement): () => void {
     });
   };
 
-  const clearHistoryRefresh = (): void => {
-    if (historyRefreshTimer !== null) {
-      clearTimeout(historyRefreshTimer);
-      historyRefreshTimer = null;
-    }
-  };
-
-  const cancelHistory = (metric?: HistoryMetric, uuid?: string, hours?: number): void => {
-    clearHistoryRefresh();
-    historyRequestId += 1;
-    historyPending = false;
-    for (const [key, cache] of Object.entries(historyCaches)) {
-      if (key === metric) cache.cancelExcept(uuid, hours);
-      else cache.cancelExcept();
-    }
-  };
-
-  /**
-   * Shows cached data for the node and range at once when there is any, then
-   * refreshes it; `refresh` skips the cache for the periodic update.
-   */
-  const loadHistory = (uuid: string, metric: HistoryMetric, hours: number, refresh = false): void => {
-    if (stopped || state.metadataStatus !== 'ready' || !metadataByUuid.has(uuid)) return;
-    cancelHistory(metric, uuid, hours);
-    const requestId = historyRequestId;
-    const current = (): boolean => !stopped && requestId === historyRequestId
-      && state.route.type === 'detail' && state.route.uuid === uuid && (state.route.metric ?? 'latency') === metric && state.historyRange === hours;
-    const cache = historyCaches[metric];
-    const cached = refresh ? null : cache.peek(uuid, hours);
-    if (cached) {
-      state.history = cached.query;
-      state.displayedHistoryRange = hours;
-      state.historyStatus = 'ready';
-      render();
-      if (cached.ageMs < HISTORY_REFRESH_MS) {
-        historyRefreshTimer = setTimeout(() => loadHistory(uuid, metric, hours, true), HISTORY_REFRESH_MS - cached.ageMs);
-        return;
-      }
-    } else if (state.displayedHistoryRange !== hours || state.historyStatus === 'error') {
-      state.historyStatus = 'loading';
-      render();
-    }
-    historyPending = true;
-    void cache.fetch(uuid, hours).then((query) => {
-      if (!current()) {
-        return;
-      }
-      historyPending = false;
-      state.history = query;
-      state.displayedHistoryRange = hours;
-      state.historyStatus = 'ready';
-      render();
-      historyRefreshTimer = setTimeout(() => loadHistory(uuid, metric, hours, true), HISTORY_REFRESH_MS);
-    }).catch((error: unknown) => {
-      if (!current()) {
-        return;
-      }
-      historyPending = false;
-      if (recheckAccess(error)) return;
-      state.historyStatus = 'error';
-      render();
-      historyRefreshTimer = setTimeout(() => loadHistory(uuid, metric, hours, true), 15_000);
-    });
-  };
+  const history = createHistoryController(state, {
+    allowed: uuid => !stopped && state.metadataStatus === 'ready' && metadataByUuid.has(uuid),
+    render, recheckAccess,
+  });
+  const { loadHistory, cancelHistory } = history;
 
   const loadRouteHistory = (route: Extract<Route, { type: 'detail' }>): void => {
     if (!route.metric) {
@@ -610,7 +556,7 @@ export function startApp(root: HTMLElement): () => void {
       onSelect: (uuid) => {
         closeSwitcher();
         if (uuid !== currentUuid) {
-          navigate({ type: 'detail', uuid });
+          if (state.route.type === 'detail') navigate({ ...state.route, uuid });
         }
       },
       onIntent: nodeHandlers.onNodeIntent,
@@ -672,11 +618,21 @@ export function startApp(root: HTMLElement): () => void {
     }
   };
 
-  const handleDocumentKeyDown = (event: KeyboardEvent): void => {
-    if (event.key === 'Escape' && switcher) {
-      closeSwitcher(true);
-    }
-  };
+  const shortcuts = installShortcuts(root, {
+    ready: () => state.metadataStatus === 'ready',
+    route: () => state.route,
+    menu: () => switcher,
+    closeMenu: () => closeSwitcher(true),
+    cursor,
+    render,
+    switchBy: delta => {
+      const route = state.route;
+      if (route.type !== 'detail') return;
+      const index = state.nodes.findIndex(n => n.uuid === route.uuid);
+      const next = state.nodes[index + delta];
+      if (next) navigate({ ...route, uuid: next.uuid });
+    },
+  });
 
   const syncRoute = (): void => {
     const route = currentRoute();
@@ -686,7 +642,11 @@ export function startApp(root: HTMLElement): () => void {
     }
     closeSwitcher();
     const previousRoute = state.route;
+    if (previousRoute.type === 'nodes' && route.type === 'detail') shortcuts.leave(route.uuid);
+    cursor.release = undefined;
+    if (route.type === 'nodes') cursor.locked = null;
     state.route = route;
+    updateTitle();
     state.routeKey = key;
     if (route.type === 'detail' && previousRoute.type === 'nodes') {
       state.historyRange = storedLatencyRange();
@@ -718,6 +678,7 @@ export function startApp(root: HTMLElement): () => void {
       startDetailLoads(route);
     }
     render();
+    if (route.type === 'nodes') shortcuts.restore();
   };
 
   const clearSessionData = (): void => {
@@ -729,6 +690,13 @@ export function startApp(root: HTMLElement): () => void {
     persistLatencyColors();
     metadataByUuid.clear();
     knownOnlineState.clear();
+    health.clear();
+    filter = null;
+    state.selectedGroup = 'all';
+    shortcuts.reset();
+    cursor.locked = null;
+    cursor.release = undefined;
+    updateTitle();
     state.online.clear();
     state.reports.clear();
     state.lastUpdate = null;
@@ -738,8 +706,7 @@ export function startApp(root: HTMLElement): () => void {
     tasksController?.abort();
     tasksController = null;
     pingTasksRequest = null;
-    cancelHistory();
-    historyCaches = newHistoryCaches();
+    history.clear();
     state.history = null;
     state.displayedHistoryRange = null;
     state.historyStatus = 'loading';
@@ -797,10 +764,10 @@ export function startApp(root: HTMLElement): () => void {
             state.reports.delete(uuid);
             state.online.delete(uuid);
             knownOnlineState.delete(uuid);
+            health.remove(uuid);
           }
           state.lastSnapshotTimestamp = null;
-          cancelHistory();
-          historyCaches = newHistoryCaches();
+          history.clear();
           if (state.route.type === 'detail' && !nextMetadata.has(state.route.uuid)) {
             closeSwitcher();
             clearStatusRefresh();
@@ -815,6 +782,7 @@ export function startApp(root: HTMLElement): () => void {
           }
         }
         state.nodes = nodes;
+        updateTitle();
         metadataByUuid = nextMetadata;
         if (switcher) updateNodeSwitcher(switcher, getNodeStates());
         if (state.selectedGroup !== 'all' && !nodes.some((node) => node.group.trim() === state.selectedGroup)) {
@@ -841,6 +809,7 @@ export function startApp(root: HTMLElement): () => void {
     const changedUuids = new Set<string>();
     let onlineChangedUuids: Set<string>;
     const hadSnapshot = state.lastUpdate !== null;
+    const firstObservation = uuid ? !knownOnlineState.has(uuid) : knownOnlineState.size < state.nodes.length;
 
     if (uuid) {
       if (!metadataByUuid.has(uuid)) return;
@@ -877,10 +846,21 @@ export function startApp(root: HTMLElement): () => void {
           knownOnlineState.add(id);
         }
       }
-      if (switcher) updateNodeSwitcher(switcher, getNodeStates());
     }
 
-    state.lastUpdate = Date.now();
+    const now = Date.now();
+    let issuesChanged = onlineChangedUuids.size > 0 || firstObservation;
+    for (const node of uuid ? [metadataByUuid.get(uuid)!] : state.nodes) {
+      const id = node.uuid;
+      const report = Object.hasOwn(snapshot.data, id) ? snapshot.data[id] : undefined;
+      if (health.observe(node, report, state.online.has(id), now)) {
+        changedUuids.add(id);
+        issuesChanged = true;
+      }
+    }
+    if (issuesChanged) updateTitle();
+    if (switcher) updateNodeSwitcher(switcher, getNodeStates());
+    state.lastUpdate = now;
     updateTimestamp();
     const route = state.route;
     if (hadSnapshot && onlineChangedUuids.size > 0) {
@@ -905,6 +885,10 @@ export function startApp(root: HTMLElement): () => void {
         updateCore();
       }
     } else {
+      if (issuesChanged) {
+        render();
+        return;
+      }
       const changed = [...changedUuids].flatMap((id) => {
         const metadata = metadataByUuid.get(id);
         return metadata ? [nodeState(metadata)] : [];
@@ -969,7 +953,7 @@ export function startApp(root: HTMLElement): () => void {
   document.addEventListener('dblclick', handlePageDoubleClick);
   document.addEventListener('pointerdown', handleMetricPointerDown);
   document.addEventListener('mousedown', handleDocumentMouseDown);
-  document.addEventListener('keydown', handleDocumentKeyDown);
+
   const retryAccess = (): void => { void refreshMetadata(true); };
   accessRetry.addEventListener('click', retryAccess);
   state.routeKey = routeKey(state.route);
@@ -978,8 +962,9 @@ export function startApp(root: HTMLElement): () => void {
   const refreshTimer = setInterval(tick, LIVE_REFRESH_MS);
   const timestampTimer = setInterval(updateTimestamp, 1000);
   const metadataTimer = setInterval(() => {
-    for (const cache of Object.values(historyCaches)) cache.pruneExpired();
+    history.prune();
     void refreshMetadata();
+    if (state.metadataStatus === 'ready' && state.route.type === 'detail' && !state.route.metric) void ensurePingTasks();
   }, METADATA_REFRESH_MS);
 
   return () => {
@@ -997,7 +982,8 @@ export function startApp(root: HTMLElement): () => void {
     document.removeEventListener('dblclick', handlePageDoubleClick);
     document.removeEventListener('pointerdown', handleMetricPointerDown);
     document.removeEventListener('mousedown', handleDocumentMouseDown);
-    document.removeEventListener('keydown', handleDocumentKeyDown);
+    shortcuts.dispose();
+    document.title = initialTitle;
   };
 }
 

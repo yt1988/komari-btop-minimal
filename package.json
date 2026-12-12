@@ -1,7 +1,7 @@
 {
   "name": "komari-btop-minimal",
   "private": true,
-  "version": "1.6.23",
+  "version": "1.7.0",
   "type": "module",
   "license": "MIT",
   "packageManager": "npm@11.17.0",
@@ -25,11 +25,14 @@
     "check": "npm run typecheck && npm run test",
     "build": "npm run prepare:flags && vite build",
     "prepare:flags": "node scripts/prepare-flags.mjs",
-    "package": "npm run check && npm run build && node scripts/package.mjs"
+    "package": "npm run check && npm run build && node scripts/package.mjs",
+    "test:browser": "node scripts/browser.mjs webkit && node scripts/browser.mjs webkit detail && node scripts/browser.mjs && node scripts/browser.mjs detail",
+    "test:soak": "node scripts/browser.mjs webkit stress && node scripts/browser.mjs webkit detail stress"
   },
   "devDependencies": {
     "@types/node": "26.6.5",
     "archiver": "8.0.0",
+    "playwright": "1.58.2",
     "typescript": "7.0.2",
     "vite": "8.3.4",
     "vitest": "5.0.3"

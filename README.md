@@ -13,6 +13,14 @@
 - 延迟图表为每个监测目标保留稳定的专属颜色，并支持多目标叠加筛选。
 - 仅使用主题自身资源，无外部图标或运行时依赖。
 
+## 操作
+
+- 点按标题里的 `nodes` 或按 `/`，按节点名、分组或地区搜索。用 ↑ ↓ 选择，Enter 打开，Esc 退出。按 `?` 查看快捷键。
+- 详情页用 J / K 切换节点，1–4 切换 CPU、内存、网络、延迟，← → 切换时间范围。点按曲线锁定时间，再点或按 Esc 解锁。锁定时间超出新窗口时自动解除。
+- AVG 按样本数加权。MAX 为返回点中的最大值，MAX 3m AVG 表示最高的三分钟均值。灰色区域代表记录缺口，红色表示当前离线。
+- 首页点按异常计数筛选。标题计数覆盖首页全部节点或详情页当前节点。CPU 或内存达到 90% 持续一分钟、磁盘达到 90%、流量超过 80% 会提示，流量达到 95% 标红。高吞吐只强调显示。
+- ◐ 表示连续取得快照但节点上报时间停滞，阈值取 30 秒和估算上报间隔三倍中的较大值。整页断连单独提示，原数值保留。
+
 ## 安装
 
 从 GitHub Releases 下载最新的 `komari-btop-minimal.zip`，在 Komari 管理后台导入主题包。
@@ -51,6 +59,10 @@ A minimal Komari theme for personal monitoring, inspired by the classic command-
 - Gives each latency probe a stable dedicated color and supports layered multi-probe filtering.
 - Uses only theme-local resources; there are no external icons or runtime dependencies.
 
+## Controls
+
+Use / or tap nodes to search by name, group or region. Press ? for shortcuts. In detail, J/K switch nodes, 1–4 select the metric and arrow keys change the range. Tap to pin a time across metrics. Tap again or press Esc to release. MAX 3m AVG means the highest three-minute mean. Gray bands mark record gaps. ◐ marks a stalled agent. The title counts affected nodes across the list or for the selected node in detail.
+
 ## Installation
 
 Download the latest `komari-btop-minimal.zip` from GitHub Releases and import it in the Komari administrator panel.
@@ -71,3 +83,11 @@ npm run package
 The installable package contains `komari-theme.json`, `preview.png`, and `dist/` at its root. A Komari private site requires an authenticated or valid temporary-share browser session to read node data.
 
 This project is available under the [MIT License](./LICENSE). See [THIRD_PARTY_NOTICES.md](./THIRD_PARTY_NOTICES.md) for local flag asset attribution.
+
+## Browser regression tests
+
+Run `npm run build` and `npx playwright install webkit chromium` first. Playwright is a development dependency only.
+
+- `npm run test:browser` checks both engines with simulated API data, including focus, pinned readings, mobile widths, search, filters and reconnects.
+- `npm run test:soak` advances a deterministic timer queue for 24 simulated hours per WebKit view. This checks element and connection counts. It does not measure Safari GPU cost or wall-clock uptime.
+- `NODES=100 node scripts/browser.mjs webkit` exercises a longer list. `SWITCHES=500 node scripts/browser.mjs detail` exercises repeated navigation. Chromium reports heap and listener counts after garbage collection.

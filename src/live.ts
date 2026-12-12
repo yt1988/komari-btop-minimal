@@ -84,7 +84,7 @@ export function reconcileLiveSnapshot(
     }
 
     const previous = previousReports.get(uuid);
-    const next = snapshot.data[uuid];
+    const next = snapshot.data[uuid] ?? (online.has(uuid) ? previous : undefined);
     if (next !== undefined) {
       reports.set(uuid, next);
     }

@@ -210,7 +210,7 @@ export function parseLatencyQuery(raw: unknown, kind: 'latency' | 'resource' = '
     const tags = recordValue(source, 'tags');
     const taskId = (kind === 'resource' ? asString(source.metric_key) : asStringId(tags.task_id) || asStringId(source.task_id))
       || `series-${index + 1}`;
-    const points = asArray(source.points, '/api/rpc2').map((point) => {
+    const points = asArray(source.points ?? [], '/api/rpc2').map((point) => {
       const value = asObject(point, '/api/rpc2');
       const timestamp = parseTimestamp(value.time ?? value.timestamp);
       if (timestamp === null) {
@@ -326,7 +326,12 @@ export async function fetchResourceHistory(uuid: string, hours: number, metric: 
     mem: ['memory.used'],
     network: ['net.in.rate', 'net.out.rate'],
   }[metric];
-  return parseLatencyQuery(await queryMetrics(uuid, hours, { metric_keys: keys }, 'avg', signal), 'resource');
+  const result = parseLatencyQuery(await queryMetrics(uuid, hours, { metric_keys: keys }, 'avg', signal), 'resource');
+  if (metric === 'network' && result.series.some(s => s.points.length)) {
+    result.missing = keys.filter(key => !result.series.some(s => s.taskId === key && s.points.length))
+      .map(key => key === 'net.in.rate' ? 'DOWN' : 'UP');
+  }
+  return result;
 }
 
 /**
@@ -334,18 +339,42 @@ export async function fetchResourceHistory(uuid: string, hours: number, metric: 
  * stddev and loss queries are optional; without them the plain mean is shown.
  */
 export async function fetchLatency(uuid: string, hours: number, signal?: AbortSignal): Promise<LatencyQuery> {
-  const optional = (query: Promise<LatencyQuery>): Promise<LatencyQuery | null> => query.catch((error: unknown) => {
+  const optional = <T>(query: Promise<T>): Promise<T | null> => query.catch((error: unknown) => {
     if (signal?.aborted || isAccessDenied(error)) {
       throw error;
     }
     return null;
   });
-  const [average, deviation, loss] = await Promise.all([
-    queryMetrics(uuid, hours, { metric_key: 'ping.latency_ms' }, 'avg', signal).then((raw) => parseLatencyQuery(raw)),
-    optional(queryMetrics(uuid, hours, { metric_key: 'ping.latency_ms' }, 'stddev', signal).then((raw) => parseLatencyQuery(raw))),
-    optional(queryMetrics(uuid, hours, { metric_key: 'ping.loss' }, 'avg', signal).then((raw) => parseLatencyQuery(raw))),
+  const single = (metric_key: string) => queryMetrics(uuid, hours, { metric_key }, 'avg', signal)
+    .then(raw => parseLatencyQuery(raw));
+  const means = async () => {
+    const data = await optional(queryMetrics(uuid, hours, { metric_keys: ['ping.latency_ms', 'ping.loss'] }, 'avg', signal)
+      .then(raw => asObject(unwrapRpcResponse(raw, '/api/rpc2'), '/api/rpc2')));
+    if (data) {
+      const rows = asArray(data.series, '/api/rpc2');
+      const select = (key: string) => rows.filter(row => asObject(row, '/api/rpc2').metric_key === key);
+      const latency = select('ping.latency_ms');
+      const losses = select('ping.loss');
+      if (latency.length || !rows.length) {
+        const parse = (series: unknown[]) => parseLatencyQuery({ result: { ...data, series } });
+        const quality = losses.length ? await optional(Promise.resolve().then(() => parse(losses))) : null;
+        return [parse(latency), quality] as const;
+      }
+    }
+    // Older servers may only support one metric per request.
+    return Promise.all([single('ping.latency_ms'), optional(single('ping.loss'))]);
+  };
+  const [[average, loss], deviation] = await Promise.all([
+    means(),
+    optional(queryMetrics(uuid, hours, { metric_key: 'ping.latency_ms' }, 'stddev', signal).then(raw => parseLatencyQuery(raw))),
   ]);
-  return mergeLatencyQuality(average, deviation, loss);
+  const result = mergeLatencyQuality(average, deviation, loss);
+  result.missing = [];
+  const incomplete = (query: LatencyQuery | null) => average.series.some(s => s.points.length
+    && !query?.series.some(other => other.taskId === s.taskId && other.points.length));
+  if (incomplete(deviation)) result.missing.push('jitter');
+  if (incomplete(loss)) result.missing.push('loss');
+  return result;
 }
 
 export type LiveSocketScope = 'all' | 'node';

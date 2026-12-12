@@ -37,6 +37,7 @@ export type LiveSnapshot = {
 };
 
 export type NodeState = {
+  health?: import('./health').Health;
   metadata: NodeMetadata;
   /** False until the first live snapshot arrives; the node is then neither online nor offline. */
   live: boolean;
@@ -78,6 +79,7 @@ export type LatencySeries = {
 };
 
 export type LatencyQuery = {
+  missing?: string[];
   start: number;
   end: number;
   intervalSeconds: number;

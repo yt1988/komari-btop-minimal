@@ -692,7 +692,7 @@ button {
   font-variant-numeric: tabular-nums;
 }
 
-.probe:not(.active) .probe-stat {
+button.probe:not(.active) .probe-stat {
   opacity: 0.6;
 }
 
@@ -1188,3 +1188,69 @@ button {
   }
 }
 
+
+.command { flex-wrap: wrap; }
+.alerts { margin-left: auto; display: flex; gap: 2ch; font-size: 12px; }
+.alerts:empty { display: none; }
+.alerts button, .shortcuts button {
+  background: none;
+  border: 0;
+  padding: 0;
+  cursor: pointer;
+}
+.alerts button[aria-pressed="true"], .alerts button:hover { text-decoration: underline; text-underline-offset: 3px; }
+.node-search {
+  width: min(18ch, 45vw);
+  padding: 0 0 0 1ch;
+  color: inherit;
+  background: none;
+  border: 0;
+  outline: none;
+  font: inherit;
+  caret-color: #35f477;
+}
+.node-search:focus { box-shadow: inset 0 -1px #178e48; }
+.node-search::placeholder { color: #178e48; }
+.shortcuts { background: #05110b; color: inherit; border: 1px solid #178e48; padding: 18px; }
+.shortcuts button { float: right; font-size: 18px; }
+.shortcuts pre { font: inherit; line-height: 1.8; margin-bottom: 0; }
+.shortcuts::backdrop { background: #030805ac; }
+.node-status.stale, .node-switcher-item.stale .node-switcher-dot { color: #ffc44d; }
+.row.stale > :not(.node), .metric-row.stale { opacity: .64; }
+.percent { min-width: 4ch; text-align: right; }
+.direction-value, .limit-text, .probe { font-variant-numeric: tabular-nums; }
+.graph { cursor: crosshair; touch-action: pan-y pinch-zoom; }
+.graph[data-locked] .cross { stroke: #ffc44d; }
+.graph-area:has(.graph[data-locked]) .chart-readout-time::before { content: 'PIN '; color: #ffc44d; }
+span.probe { flex-wrap: wrap; }
+span.probe .probe-stat { color: #35f477; white-space: pre-wrap; }
+@media (max-width: 700px) {
+  .terminal {
+    padding-inline: max(16px, env(safe-area-inset-left)) max(16px, env(safe-area-inset-right));
+    padding-bottom: max(18px, env(safe-area-inset-bottom));
+  }
+  .latency-left, .range-set { gap: 4px 10px; }
+  .range, .history-metric, .alerts button, .filter, button.probe { min-height: 34px; }
+  .range { min-width: 28px; }
+  .probe-set { gap: 4px 14px; min-width: 0; }
+  .node-search { font-size: 16px; }
+  .node-name { padding-block: 5px; }
+  .header { flex-wrap: wrap; row-gap: 6px; }
+  .command { row-gap: 4px; }
+  .shortcuts { font-size: 12px; }
+}
+@media (orientation: landscape) and (max-height: 540px) {
+  .graph { height: clamp(145px, 49svh, 235px); }
+  .latency > .chart-container { min-height: 0; }
+  .terminal { padding-inline: max(18px, env(safe-area-inset-left)) max(18px, env(safe-area-inset-right)); }
+}
+.search-toggle {
+  padding: 0;
+  background: none;
+  color: inherit;
+  opacity: 1;
+  border: 0;
+}
+.search-toggle:enabled { cursor: pointer; }
+.search-toggle:enabled:hover { text-decoration: underline; text-underline-offset: 3px; }
+.record-gap { fill: #a9bfb1; fill-opacity: .09; }

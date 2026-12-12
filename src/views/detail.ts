@@ -1,5 +1,7 @@
+import { rangeStats } from '../history';
+import type { ChartCursor } from './chart';
 import { updateClass, updateText } from './dom';
-import { formatBytes, formatLoss, formatPercent, formatSpeed, lossTone, metricTone, networkTone } from '../format';
+import { formatBytes, formatLoss, formatPercent, formatSpeed, lossTone, networkTone } from '../format';
 import type { HistoryMetric, LatencyQuery, NodeState } from '../domain';
 import { LATENCY_RANGES, latencyStats } from '../latency';
 import type { LatencyColorAssignment } from '../latencyColors';
@@ -19,6 +21,7 @@ export type DetailHandlers = {
 
 export type DetailOptions = {
   node: NodeState | null;
+  cursor: ChartCursor;
   status: StatusView;
   targets: ReadonlyMap<string, string>;
   metric: HistoryMetric;
@@ -109,13 +112,14 @@ function createMetricRow() {
   return {
     row,
     update(node: NodeState): void {
+      row.classList.toggle('stale', !!node.health?.stale);
       const report = node.report;
       const tone = (value: boolean, warning = false) => !node.online ? 'danger' : !value ? 'muted' : warning ? 'warn' : 'ok';
-      updateClass(cpu, `metric metric-cpu ${tone(report?.cpuUsage != null, metricTone(report?.cpuUsage) === 'warning')}`);
+      updateClass(cpu, `metric metric-cpu ${tone(report?.cpuUsage != null, node.health?.cpu)}`);
       updateText(cpu, formatPercent(report?.cpuUsage));
-      updateClass(memory, `metric metric-mem ${tone(!!report?.ram)}`);
+      updateClass(memory, `metric metric-mem ${tone(!!report?.ram, node.health?.mem)}`);
       updateText(memory, report?.ram ? `${formatBytes(report.ram.used)} / ${formatBytes(report.ram.total)}` : '--');
-      updateClass(disk, `metric metric-disk ${tone(!!report?.disk)}`);
+      updateClass(disk, `metric metric-disk ${tone(!!report?.disk, node.health?.disk)}`);
       updateText(disk, report?.disk ? `${formatBytes(report.disk.used)} / ${formatBytes(report.disk.total)}` : '--');
       for (const { direction, item, text } of directions) {
         const value = report?.network?.[direction];
@@ -186,10 +190,11 @@ export function updateDetailCore(container: HTMLElement, node: NodeState | null,
 }
 
 function createHistoryView(handlers: DetailHandlers) {
+  const viewHandlers = { current: handlers };
   const section = element('section', 'latency');
   const heading = element('div', 'latency-heading');
   const controls = element('div', 'latency-left');
-  const metricMenu = createMetricMenu(handlers.onMetricChange);
+  const metricMenu = createMetricMenu(metric => viewHandlers.current.onMetricChange(metric));
 
   const ranges = element('div', 'range-set');
   ranges.setAttribute('role', 'group');
@@ -198,7 +203,7 @@ function createHistoryView(handlers: DetailHandlers) {
     const button = element('button', 'range');
     button.type = 'button';
     button.textContent = range.label;
-    button.addEventListener('click', () => handlers.onRangeChange(range.hours));
+    button.addEventListener('click', () => viewHandlers.current.onRangeChange(range.hours));
     ranges.append(button);
     return { hours: range.hours, button };
   });
@@ -209,11 +214,11 @@ function createHistoryView(handlers: DetailHandlers) {
   const retry = element('button', 'retry');
   retry.type = 'button';
   retry.textContent = 'retry';
-  retry.addEventListener('click', handlers.onHistoryRetry);
+  retry.addEventListener('click', () => viewHandlers.current.onHistoryRetry());
   notice.append(noticeLabel);
   section.append(heading);
   return {
-    section, heading, metricMenu, rangeButtons, notice, noticeLabel, retry,
+    viewHandlers, section, heading, metricMenu, rangeButtons, notice, noticeLabel, retry,
     query: null as LatencyQuery | null, key: '',
   };
 }
@@ -241,7 +246,8 @@ function historySignature(options: DetailOptions): string {
 }
 
 function updateHistoryNotice(view: ReturnType<typeof createHistoryView>, options: DetailOptions): void {
-  if (options.historyState === 'ready') {
+  const partial = options.historyState === 'ready' && options.history?.missing?.length;
+  if (options.historyState === 'ready' && !partial) {
     view.notice.remove();
     return;
   }
@@ -252,15 +258,14 @@ function updateHistoryNotice(view: ReturnType<typeof createHistoryView>, options
   const showing = options.displayedHistoryRange === null ? '' : ` · showing ${rangeLabel(options.displayedHistoryRange)}`;
   updateClass(view.notice, `chart-message ${failed ? 'danger' : 'muted'}`);
   if (view.noticeLabel.getAttribute('role') !== role) view.noticeLabel.setAttribute('role', role);
-  updateText(view.noticeLabel, (failed ? `unable to load ${requested}` : `loading ${requested}`) + showing);
+  updateText(view.noticeLabel, partial ? `unavailable · ${options.history?.missing?.join(' / ')}` : (failed ? `unable to load ${requested}` : `loading ${requested}`) + showing);
   if (failed && !view.retry.parentElement) view.notice.append(view.retry);
   if (!failed) view.retry.remove();
   if (!view.notice.parentElement) view.heading.after(view.notice);
 }
 
 export function renderDetailView(container: HTMLElement, options: DetailOptions): void {
-  // Periodic redraws keep the same node's core in place, so hovering or focusing
-  // the status (which reveals the outage list) survives them; only the rest is rebuilt.
+  // Keep controls and chart mounted while refreshing the same node.
   const key = options.node?.metadata.uuid ?? '';
   let section = container.querySelector<HTMLElement>(':scope > section.detail');
   const existingCore = section?.querySelector<HTMLElement>(':scope > .detail-core') ?? null;
@@ -291,6 +296,7 @@ export function renderDetailView(container: HTMLElement, options: DetailOptions)
     section.append(historyView.section);
   }
   const { section: latencySection, heading, metricMenu, rangeButtons } = historyView;
+  historyView.viewHandlers.current = options.handlers;
   // Keep the controls mounted across range changes and periodic chart refreshes.
   metricMenu.update(options.metric);
   for (const { hours, button } of rangeButtons) {
@@ -305,12 +311,6 @@ export function renderDetailView(container: HTMLElement, options: DetailOptions)
   if (historyView.query === options.history && historyView.key === historyKey) {
     section.querySelectorAll<HTMLElement>('.chart-container').forEach((chart) => setChartOffline(chart, options.status.outages ?? []));
     return;
-  }
-
-  heading.querySelector(':scope > .probe-set')?.remove();
-  const beforePlots = historyView.notice.parentElement ? historyView.notice : heading;
-  while (beforePlots.nextElementSibling) {
-    beforePlots.nextElementSibling.remove();
   }
 
   const resource = options.metric !== 'latency' ? options.metric : undefined;
@@ -328,21 +328,45 @@ export function renderDetailView(container: HTMLElement, options: DetailOptions)
   ]) : options.colorAssignments;
   const taskIds = [...taskLabels.keys()];
 
-  const probes = element('div', 'probe-set');
+  const probes = heading.querySelector<HTMLElement>('.probe-set') ?? element('div', 'probe-set');
+  const existing = new Map(Array.from(probes.children, el => [(el as HTMLElement).dataset.key, el as HTMLElement]));
+  for (const [id, child] of existing) {
+    if (!id || !taskIds.includes(id) || (child.tagName === 'BUTTON') === !!resource) {
+      existing.delete(id);
+      child.remove();
+    }
+  }
   probes.setAttribute('role', 'group');
   probes.setAttribute('aria-label', resource ? 'Chart series' : 'Visible latency targets');
-  taskIds.forEach((taskId) => {
+  taskIds.forEach((taskId, index) => {
+    const item = existing.get(taskId) ?? element(resource ? 'span' : 'button', 'probe');
+    item.dataset.key = taskId;
+    if (item !== probes.children[index]) probes.insertBefore(item, probes.children[index] ?? null);
+    const line = options.history?.series.find(series => series.taskId === taskId);
     if (resource) {
-      const item = element('span', 'probe');
+      const stats = rangeStats(line?.points ?? []);
+      const format = resource === 'cpu' ? (v: number) => `${Number(v.toFixed(1))}%`
+        : resource === 'network' ? formatSpeed : formatBytes;
+      const seconds = line?.intervalSeconds;
+      const period = seconds && seconds % 60 === 0 ? `${seconds / 60}m` : `${seconds}s`;
+      const peak = seconds ? `MAX ${period} AVG` : 'MAX';
+      const mean = stats && resource !== 'network' ? `AVG ${format(stats.avg)}  ` : '';
+      const summary = stats ? `${mean}${peak} ${format(stats.max)}` : '--';
       const swatch = element('span', 'probe-swatch');
       swatch.style.backgroundColor = colors.get(taskId) ?? '';
       swatch.setAttribute('aria-hidden', 'true');
-      item.append(swatch, taskLabels.get(taskId) ?? taskId);
-      probes.append(item);
+      const value = element('span', 'probe-stat');
+      value.textContent = summary;
+      item.replaceChildren(swatch, taskLabels.get(taskId) ?? taskId, value);
       return;
     }
-    const button = element('button', `probe${options.visibleTaskIds.includes(taskId) ? ' active' : ''}`);
-    button.type = 'button';
+    const button = item as HTMLButtonElement;
+    if (!existing.has(taskId)) {
+      button.type = 'button';
+      button.addEventListener('click', () => historyView.viewHandlers.current.onTaskToggle(taskId));
+    }
+    button.classList.toggle('active', options.visibleTaskIds.includes(taskId));
+    button.replaceChildren();
     const dot = element('span', 'probe-swatch');
     dot.style.backgroundColor = colors.get(taskId) ?? '';
     dot.setAttribute('aria-hidden', 'true');
@@ -351,7 +375,7 @@ export function renderDetailView(container: HTMLElement, options: DetailOptions)
     label.textContent = taskLabels.get(taskId) ?? taskId;
     button.append(label);
     // Range totals: mean of replied probes, ±jitter, loss.
-    const stats = latencyStats(options.history?.series.find((series) => series.taskId === taskId)?.points ?? []);
+    const stats = latencyStats(line?.points ?? []);
     if (stats.mean !== null) {
       const mean = element('span', 'probe-stat');
       mean.textContent = `${Math.round(stats.mean)}ms`;
@@ -368,16 +392,16 @@ export function renderDetailView(container: HTMLElement, options: DetailOptions)
       button.append(loss);
     }
     button.setAttribute('aria-pressed', String(options.visibleTaskIds.includes(taskId)));
-    button.addEventListener('click', () => options.handlers.onTaskToggle(taskId));
-    probes.append(button);
-  });
-  heading.append(probes);
 
-  const chart = element('div', 'chart-container');
+  });
+  if (!probes.parentElement) heading.append(probes);
+
+  const chart = latencySection.querySelector<HTMLElement>('.chart-container') ?? element('div', 'chart-container');
   chart.dataset.role = resource ? 'resource-chart' : 'latency-chart';
   const displayedRange = options.displayedHistoryRange;
   if (displayedRange !== null && options.history) {
     renderLatencyChart(chart, {
+      cursor: options.cursor,
       query: options.history,
       visibleTaskIds: resource ? taskIds : options.visibleTaskIds,
       colorAssignments: colors,
@@ -388,8 +412,11 @@ export function renderDetailView(container: HTMLElement, options: DetailOptions)
       resource,
       laneTaskIds: taskIds,
     });
+  } else {
+    options.cursor.release = undefined;
+    chart.replaceChildren();
   }
-  latencySection.append(chart);
+  if (!chart.parentElement) latencySection.append(chart);
 
   historyView.query = options.history;
   historyView.key = historyKey;

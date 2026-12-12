@@ -1,5 +1,5 @@
 import { updateClass, updateText } from './dom';
-import { formatTraffic } from '../format';
+import { cachedScaled, formatTraffic } from '../format';
 import type { NodeState } from '../domain';
 import { getTrafficPresentation } from '../traffic';
 
@@ -30,7 +30,7 @@ export function createTrafficCell(className = 'traffic') {
     const text = element('span', 'direction-value');
     total.append(arrow, text);
     current.append(total);
-    return { direction, total, text };
+    return { direction, total, text, format: cachedScaled(formatTraffic, 4) };
   });
 
   const limitRow = element('div', 'traffic-limit');
@@ -47,6 +47,8 @@ export function createTrafficCell(className = 'traffic') {
   progress.append(rule, track);
   limitRow.append(progress, usage);
   cell.append(current, limitRow);
+  const formatUsed = cachedScaled(formatTraffic, 4);
+  const formatLimit = cachedScaled(formatTraffic, 4);
   let previousFill: number | undefined;
   const chinese = /^zh(?:-|$)/i.test(navigator.language);
 
@@ -54,11 +56,11 @@ export function createTrafficCell(className = 'traffic') {
     cell,
     update(node: NodeState): void {
       const network = node.report?.network;
-      for (const { direction, total, text } of totals) {
+      for (const { direction, total, text, format } of totals) {
         const value = direction === 'up' ? network?.totalUp : network?.totalDown;
         const tone = !node.online ? 'danger' : typeof value === 'number' && value >= 0 ? 'ok' : 'muted';
         updateClass(total, `direction ${direction} ${tone}`);
-        updateText(text, formatTraffic(value));
+        updateText(text, format(value));
       }
       const mode = node.metadata.trafficLimitType;
       const display = getTrafficPresentation(
@@ -67,7 +69,7 @@ export function createTrafficCell(className = 'traffic') {
         mode,
       );
       const empty = !display.limited || display.used === null;
-      const tone = empty ? 'is-empty' : !node.online ? 'danger' : display.tone === 'warning' ? 'warn' : '';
+      const tone = empty ? 'is-empty' : !node.online || display.ratio >= 0.95 ? 'danger' : display.tone === 'warning' ? 'warn' : '';
       updateClass(limitRow, `traffic-limit ${tone}`);
       const [icon, english, chineseLabel] = mode === 'sum' || mode === 'up' || mode === 'down' || mode === 'min'
         ? rules[mode] : rules.max;
@@ -83,7 +85,7 @@ export function createTrafficCell(className = 'traffic') {
         fill.style.transform = `scaleX(${fillStep / FILL_STEPS})`;
         previousFill = fillStep;
       }
-      updateText(usage, `${formatTraffic(display.used)} / ${formatTraffic(display.limit)}`);
+      updateText(usage, `${formatUsed(display.used)} / ${formatLimit(display.limit)}`);
     },
   };
 }

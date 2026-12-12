@@ -19,7 +19,7 @@ function span(className: string, text: string): HTMLSpanElement {
 }
 
 export function renderStatusButton(button: HTMLButtonElement, node: NodeState | null, view: StatusView): void {
-  updateClass(button, `detail-status ${node?.online ? 'ok' : 'danger'}`);
+  updateClass(button, `detail-status ${node?.health?.stale ? 'warn' : node?.online ? 'ok' : 'danger'}`);
   // Hovering or focusing the status reveals the outage list; without one it is plain text.
   const disabled = (view.outages?.length ?? 0) === 0;
   if (button.disabled !== disabled) button.disabled = disabled;
@@ -30,7 +30,7 @@ export function renderStatusButton(button: HTMLButtonElement, node: NodeState | 
     button.replaceChildren();
     return;
   }
-  const label = node.online ? '● online' : '○ offline';
+  const label = node.health?.stale ? '◐ stale' : node.online ? '● online' : '○ offline';
   // Only an outage shows how long it has lasted, and only when its start is known.
   const outage = node.online ? undefined : view.outages?.find((interval) => interval.ongoing && !interval.startClipped);
   const since = outage ? ` ${formatDuration(view.now - outage.start)}` : '';
@@ -51,8 +51,8 @@ function rows(outages: readonly OfflineInterval[], now: number): HTMLElement[] {
     return node;
   };
   const cells = [...outages].reverse().slice(0, MAX_ROWS).flatMap((outage) => [
-    cell('○', 'danger', outage.startClipped ? '…' : formatDayClock(outage.start, now)),
-    outage.ongoing ? span('', '') : cell('●', 'ok', formatDayClock(outage.end, now)),
+    cell(outage.ongoing ? '○' : 'gap', outage.ongoing ? 'danger' : 'muted', outage.startClipped ? '…' : formatDayClock(outage.start, now)),
+    outage.ongoing ? span('', '') : cell('→', 'muted', formatDayClock(outage.end, now)),
   ]);
   if (outages.length > MAX_ROWS) {
     cells.push(span('status-more muted', `+${outages.length - MAX_ROWS}`));

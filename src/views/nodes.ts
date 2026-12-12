@@ -1,10 +1,12 @@
 import { updateClass, updateText } from './dom';
-import { formatPercent, formatSpeed, metricTone, networkTone, progressBar } from '../format';
+import { formatPercent, formatSpeed, networkTone, cachedScaled, progressBar } from '../format';
 import { normalizeRegionCode, regionFlagUrl } from '../region';
 import type { NodeState } from '../domain';
+import { issue, type Issue } from '../health';
 import { createTrafficCell } from './traffic';
 
 export type NodeListHandlers = {
+  onIssue: (filter: Issue) => void;
   onGroupSelect: (group: string) => void;
   onNodeSelect: (uuid: string) => void;
   /** A pointer or focus resting on a node name; used to prefetch its detail data. */
@@ -39,19 +41,24 @@ function createResourceCell(label: string) {
   cell.dataset.mobileLabel = label;
   const bar = element('span', 'resource-bar');
   const text = element('span', 'percent');
+  let previous = -1;
   const unavailable = element('span');
   unavailable.textContent = '--';
 
   return {
     cell,
-    update(value: number | null, online: boolean): void {
+    update(value: number | null, online: boolean, warning = false): void {
       if (value === null || !Number.isFinite(value) || !online) {
+        previous = -1;
         updateClass(unavailable, online ? 'muted' : 'danger');
         if (cell.firstChild !== unavailable) cell.replaceChildren(unavailable);
         return;
       }
       const percent = Math.max(0, Math.min(100, value));
-      const tone = metricTone(percent) === 'warning' ? 'warn' : 'ok';
+      const key = (Math.round(percent) * 11 + Math.round(percent / 10)) * 2 + Number(warning);
+      if (previous === key) return;
+      previous = key;
+      const tone = warning ? 'warn' : 'ok';
       updateClass(bar, `resource-bar ${tone}`);
       updateClass(text, `percent ${tone}`);
       updateText(bar, progressBar(percent, 100, 10));
@@ -78,15 +85,15 @@ function createNetworkCell() {
     const text = element('span', 'direction-value');
     speed.append(arrow, text);
     network.append(speed);
-    return { direction, speed, text };
+    return { direction, speed, text, format: cachedScaled(formatSpeed, 5) };
   });
 
   return {
     cell: network,
     update(node: NodeState): void {
-      for (const { direction, speed, text } of directions) {
+      for (const { direction, speed, text, format } of directions) {
         const value = node.report?.network?.[direction];
-        updateText(text, node.online ? formatSpeed(value) : '--');
+        updateText(text, node.online ? format(value) : '--');
         const tone = !node.online ? 'danger' : value == null ? 'muted' : networkTone(value) === 'warning' ? 'warn' : 'ok';
         updateClass(speed, `direction ${direction} ${tone}`);
       }
@@ -132,13 +139,16 @@ function createNodeRow(uuid: string, handlers: NodeListHandlers): NodeRow {
   let flag: HTMLImageElement | null = null;
 
   const update = (node: NodeState): void => {
-    const liveness = !node.live ? 'pending' : node.online ? 'online' : 'offline';
+    const liveness = !node.live ? 'pending' : node.health?.stale ? 'stale' : node.online ? 'online' : 'offline';
     if (status.getAttribute('aria-label') !== liveness) {
+      row.classList.toggle('stale', !!node.health?.stale);
+      status.textContent = node.health?.stale ? '◐' : node.online ? '●' : '○';
       status.className = `node-status ${liveness}`;
       status.setAttribute('aria-label', liveness);
     }
     if (name.textContent !== node.metadata.name) {
       name.textContent = node.metadata.name;
+      name.title = node.metadata.name;
     }
     const code = normalizeRegionCode(node.metadata.region);
     if ((flag?.title ?? '') !== code) {
@@ -150,10 +160,10 @@ function createNodeRow(uuid: string, handlers: NodeListHandlers): NodeRow {
     }
 
     const report = node.report;
-    cpu.update(report?.cpuUsage ?? null, node.online);
+    cpu.update(report?.cpuUsage ?? null, node.online, node.health?.cpu);
     network.update(node);
-    memory.update(resourceRatio(report?.ram?.used, report?.ram?.total), node.online);
-    disk.update(resourceRatio(report?.disk?.used, report?.disk?.total), node.online);
+    memory.update(resourceRatio(report?.ram?.used, report?.ram?.total), node.online, node.health?.mem);
+    disk.update(resourceRatio(report?.disk?.used, report?.disk?.total), node.online, node.health?.disk);
     traffic.update(node);
   };
   return { row, update };
@@ -210,7 +220,8 @@ function createNodeList(container: HTMLElement) {
   const filters = element('div', 'filters');
   filters.setAttribute('role', 'group');
   filters.setAttribute('aria-label', 'Filter nodes by group');
-  command.append(filters);
+  const alerts = element('div', 'alerts');
+  command.append(filters, alerts);
   section.append(command);
 
   const scroll = element('div', 'table-scroll');
@@ -228,7 +239,7 @@ function createNodeList(container: HTMLElement) {
   scroll.append(table);
   section.append(scroll);
   container.replaceChildren(section);
-  return { section, filters, header, end, table, rows: new Map<string, NodeRow>() };
+  return { section, filters, alerts, header, end, table, rows: new Map<string, NodeRow>() };
 }
 
 // A list's rows live only as long as its mounted section.
@@ -251,7 +262,8 @@ export function renderNodeList(
   nodes: NodeState[],
   selectedGroup: string,
   handlers: NodeListHandlers,
-  emptyMessage = 'no nodes',
+  search: string,
+  filter: Issue | null,
 ): void {
   let list = container.firstElementChild && lists.get(container.firstElementChild);
   if (!list) {
@@ -266,7 +278,32 @@ export function renderNodeList(
     filters.dataset.key = filterKey;
   }
 
-  const visible = nodes.filter((node) => selectedGroup === 'all' || node.metadata.group.trim() === selectedGroup);
+  const term = search.trim().toLowerCase();
+  const matches = nodes.filter(({ metadata: m }) => (selectedGroup === 'all' || m.group.trim() === selectedGroup)
+    && (!term || [m.name, m.group, m.region].some(value => value.toLowerCase().includes(term))));
+  const buckets = {
+    offline: matches.filter(n => n.live && !n.online),
+    warnings: matches.filter(n => n.online && issue(n.health)),
+  };
+  for (const id of ['offline', 'warnings'] as const) {
+    const count = buckets[id].length;
+    let btn = list.alerts.querySelector<HTMLButtonElement>(`[data-issue="${id}"]`);
+    if (!count && filter !== id) {
+      btn?.remove();
+      continue;
+    }
+    if (!btn) {
+      btn = element('button', id === 'offline' ? 'danger' : 'warn');
+      btn.dataset.issue = id;
+      btn.type = 'button';
+      btn.addEventListener('click', () => handlers.onIssue(id));
+      if (id === 'offline') list.alerts.prepend(btn);
+      else list.alerts.append(btn);
+    }
+    updateText(btn, `${count} ${id === 'warnings' && count === 1 ? 'warning' : id}`);
+    btn.setAttribute('aria-pressed', String(filter === id));
+  }
+  const visible = filter ? buckets[filter] : matches;
   const visibleIds = new Set(visible.map((node) => node.metadata.uuid));
   for (const [uuid, entry] of rows) {
     if (!visibleIds.has(uuid)) {
@@ -294,9 +331,9 @@ export function renderNodeList(
     focused.focus({ preventScroll: true });
   }
   table.querySelector('.empty-state')?.remove();
-  if (nodes.length === 0) {
-    const message = element('div', `empty-state ${emptyMessage === 'unable to load nodes' ? 'danger' : 'muted'}`);
-    message.textContent = emptyMessage;
+  if (!visible.length) {
+    const message = element('div', 'empty-state muted');
+    message.textContent = nodes.length ? 'no matches' : 'no nodes';
     end.before(message);
   }
 }

@@ -27,10 +27,10 @@ function flag(region: string): HTMLImageElement | HTMLSpanElement {
 }
 
 function updateLiveness(item: HTMLElement, dot: HTMLElement, node: NodeState): void {
-  const liveness = !node.live ? 'pending' : node.online ? 'online' : 'offline';
+  const liveness = !node.live ? 'pending' : node.health?.stale ? 'stale' : node.online ? 'online' : 'offline';
   const current = item.getAttribute('aria-current') === 'page' ? ' is-current' : '';
   updateClass(item, `node-switcher-item ${liveness}${current}`);
-  updateText(dot, node.live && !node.online ? '○' : '●');
+  updateText(dot, node.health?.stale ? '◐' : node.live && !node.online ? '○' : '●');
 }
 
 type SwitcherItem = {

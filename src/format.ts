@@ -164,3 +164,22 @@ export function formatRefreshTime(timestamp: number | null): string {
   return `last update: ${day} ${time}`;
 }
 
+
+// Cache one visible value per cell, including the unit and the special zero.
+export function cachedScaled(format: typeof formatSpeed, units: number) {
+  let last = NaN, text = '';
+  return (bytes: number | null | undefined) => {
+    if (bytes == null || !Number.isFinite(bytes) || bytes < 0) return '--';
+    let scale = 1024, index = 1;
+    while (index < units && bytes >= scale * 1024) {
+      scale *= 1024;
+      index++;
+    }
+    const key = bytes === 0 ? -1 : Math.round(bytes * 10 / scale) * 8 + index;
+    if (key !== last) {
+      last = key;
+      text = format(bytes);
+    }
+    return text;
+  };
+}

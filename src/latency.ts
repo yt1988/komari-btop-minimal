@@ -89,7 +89,7 @@ export function mergeLatencyQuality(
         ...series,
         points: series.points.map((point) => {
           const samples = point.samples ?? null;
-          const lossShare = loss === null ? null : losses.get(point.timestamp)?.value ?? 0;
+          const lossShare = losses.get(point.timestamp)?.value ?? null;
           const corrected = correctLostProbes(point.value, deviations.get(point.timestamp)?.value ?? null, samples, lossShare);
           return { timestamp: point.timestamp, ...corrected, loss: lossShare, samples };
         }),
@@ -138,9 +138,20 @@ export function latencyStats(points: readonly LatencyPoint[]): LatencyStats {
   };
 }
 
+const sortedBuckets = new WeakMap<LatencyPoint[], boolean>();
 const indexedPoints = new WeakMap<LatencyPoint[], { point: LatencyPoint; index: number }[]>();
 
 function pointAtTime(series: LatencySeries, timestamp: number, rawIntervalMs: number): LatencyPoint | null {
+  if (series.intervalSeconds && sortedBuckets.get(series.points)) {
+    let lo = 0, hi = series.points.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >>> 1;
+      if (series.points[mid]!.timestamp <= timestamp) lo = mid + 1;
+      else hi = mid;
+    }
+    const point = series.points[lo - 1];
+    return point && timestamp - point.timestamp < series.intervalSeconds * 1000 ? point : null;
+  }
   let indexed = indexedPoints.get(series.points);
   if (!indexed) {
     indexed = series.points.map((point, index) => ({ point, index }))
@@ -310,7 +321,9 @@ export function buildLatencyRuns(
   points: LatencyPoint[],
   sampleIntervalMs: number,
 ): Array<Array<LatencyPoint & { value: number }>> {
-  const sorted = [...points].sort((left, right) => left.timestamp - right.timestamp);
+  const ordered = points.every((point, i) => i === 0 || points[i - 1]!.timestamp < point.timestamp);
+  sortedBuckets.set(points, ordered);
+  const sorted = ordered ? points : [...points].sort((left, right) => left.timestamp - right.timestamp);
   const runs: Array<Array<LatencyPoint & { value: number }>> = [];
   let run: Array<LatencyPoint & { value: number }> = [];
   const maxGap = Number.isFinite(sampleIntervalMs) && sampleIntervalMs > 0

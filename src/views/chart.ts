@@ -19,6 +19,7 @@ function svgElement<K extends keyof SVGElementTagNameMap>(tag: K): SVGElementTag
 
 export type LatencyChartOptions = {
   query: LatencyQuery | null;
+  cursor: ChartCursor;
   visibleTaskIds: string[];
   colorAssignments: LatencyColorAssignment;
   labels: Map<string, string>;
@@ -40,9 +41,38 @@ export function setChartOffline(container: HTMLElement, intervals: readonly Offl
   offlineSetters.get(container)?.(intervals);
 }
 
+export type ChartCursor = { locked: number | null; release?: () => void };
+const sessions = new WeakMap<HTMLElement, AbortController>();
+
+// Stable positions in the SVG tree. Only allocate a new child when the
+// shape of a series changes (a gap, a spread band, a new probe).
+function svgSlot<K extends keyof SVGElementTagNameMap>(parent: Element, index: number, tag: K): SVGElementTagNameMap[K] {
+  const old = parent.children[index];
+  if (old?.localName === tag) return old as SVGElementTagNameMap[K];
+  const node = svgElement(tag);
+  if (old) old.replaceWith(node);
+  else parent.append(node);
+  return node;
+}
+
+function trim(parent: Element, count: number) {
+  while (parent.children.length > count) parent.lastElementChild!.remove();
+}
+
+function attr(node: Element, key: string, value: string) {
+  if (node.getAttribute(key) !== value) node.setAttribute(key, value);
+}
+
 export function renderLatencyChart(container: HTMLElement, options: LatencyChartOptions): void {
+  sessions.get(container)?.abort();
   offlineSetters.delete(container);
-  container.replaceChildren();
+  const { cursor } = options;
+  cursor.release = undefined;
+  const previous = container.querySelector<SVGSVGElement>('.graph');
+  const hover = previous?.dataset.hover;
+  const events = new AbortController();
+  sessions.set(container, events);
+  const { signal } = events;
   const series = options.visibleTaskIds.map((taskId) =>
     options.query?.series.find((item) => item.taskId === taskId) ?? { taskId, label: taskId, points: [] });
   const points = series.flatMap((item) => item.points);
@@ -50,7 +80,7 @@ export function renderLatencyChart(container: HTMLElement, options: LatencyChart
     const empty = document.createElement('div');
     empty.className = 'chart-message muted';
     empty.textContent = options.resource ? 'no history records' : 'no latency records';
-    container.append(empty);
+    container.replaceChildren(empty);
     return;
   }
 
@@ -77,74 +107,78 @@ export function renderLatencyChart(container: HTMLElement, options: LatencyChart
     : options.resource === 'network' ? 'Network history' : 'Latency chart';
   const toX = (timestamp: number): number => (timestamp - start) / timeSpan * 1000;
   const toY = (value: number): number => 280 - Math.min(ceiling, value) / ceiling * 280;
-  const stage = document.createElement('div');
-  stage.className = options.resource === 'network' || options.resource === 'mem' ? 'graph-wrap byte-graph' : 'graph-wrap';
-
-  const graphArea = document.createElement('div');
-  graphArea.className = 'graph-area';
-  const plot = document.createElement('div');
-  plot.className = 'graph-plot';
-  const axis = document.createElement('div');
-  axis.className = 'axis-y';
-  ticks.forEach((value) => {
-    const label = document.createElement('span');
-    label.textContent = value === 0 ? '0' : options.resource ? formatValue(value) : `${value}ms`;
-    label.style.top = `${toY(value) / 280 * 100}%`;
-    axis.append(label);
-  });
-  const graph = svgElement('svg');
-  graph.classList.add('graph');
-  graph.setAttribute('viewBox', '0 0 1000 280');
-  graph.setAttribute('preserveAspectRatio', 'none');
-  graph.setAttribute('role', 'img');
-  graph.setAttribute('aria-label', chartName);
-  const description = svgElement('desc');
-  description.textContent = options.resource ? 'Average values over time.' : 'Each latency target uses a stable dedicated color.';
-  graph.append(description);
-
-  const grid = svgElement('g');
+  function block(parent: HTMLElement, name: string) {
+    const old = parent.querySelector<HTMLElement>(`:scope > .${name}`);
+    if (old) return old;
+    const el = document.createElement('div');
+    el.className = name;
+    parent.append(el);
+    return el;
+  }
+  function tickLabel(parent: HTMLElement, index: number, value: string) {
+    const span = parent.children[index] as HTMLElement | undefined ?? document.createElement('span');
+    updateText(span, value);
+    if (!span.parentElement) parent.append(span);
+    return span;
+  }
+  if (!previous) container.replaceChildren();
+  const stage = block(container, 'graph-wrap');
+  stage.classList.toggle('byte-graph', options.resource === 'network' || options.resource === 'mem');
+  const graphArea = block(stage, 'graph-area');
+  const plot = block(graphArea, 'graph-plot');
+  const axis = block(plot, 'axis-y');
+  const graph = svgSlot(plot, 1, 'svg');
+  if (!previous) {
+    graph.classList.add('graph');
+    graph.setAttribute('viewBox', '0 0 1000 280');
+    graph.setAttribute('preserveAspectRatio', 'none');
+    graph.setAttribute('role', 'img');
+  }
+  attr(graph, 'aria-label', chartName);
+  updateText(svgSlot(graph, 0, 'desc'), options.resource ? 'Average values over time.' : 'Each target has a dedicated color.');
+  const grid = svgSlot(graph, 1, 'g');
   grid.classList.add('graph-grid');
-  ticks.forEach((value) => {
-    const line = svgElement('line');
+  ticks.forEach((value, i) => {
     const y = toY(value);
-    line.setAttribute('x1', '0');
-    line.setAttribute('x2', '1000');
-    line.setAttribute('y1', String(y));
-    line.setAttribute('y2', String(y));
-    grid.append(line);
+    tickLabel(axis, i, value === 0 ? '0' : options.resource ? formatValue(value) : `${value}ms`).style.top = `${y / 280 * 100}%`;
+    const line = svgSlot(grid, i, 'line');
+    attr(line, 'x1', '0');
+    attr(line, 'x2', '1000');
+    attr(line, 'y1', String(y));
+    attr(line, 'y2', String(y));
   });
-  graph.append(grid);
-
-  const offlineBands = svgElement('g');
-  graph.append(offlineBands);
+  trim(axis, ticks.length);
+  trim(grid, ticks.length);
+  const offlineBands = svgSlot(graph, 2, 'g');
   let offline: OfflineInterval[] = [];
+  let initialized = false;
   const drawOffline = (intervals: readonly OfflineInterval[]): void => {
     const next = intervals.filter((interval) => interval.end > start && interval.start < end);
-    if (next.length === offline.length && next.every((interval, index) =>
-      interval.start === offline[index]!.start && interval.end === offline[index]!.end)) return;
+    if (initialized && next.length === offline.length && next.every((interval, index) =>
+      interval.start === offline[index]!.start && interval.end === offline[index]!.end && interval.ongoing === offline[index]!.ongoing)) return;
+    initialized = true;
     offline = next;
-    offlineBands.replaceChildren(...offline.map((interval) => {
-      const band = svgElement('rect');
-      band.classList.add('offline-band');
+    trim(offlineBands, next.length);
+    offline.forEach((interval, i) => {
+      const band = svgSlot(offlineBands, i, 'rect');
+      attr(band, 'class', interval.ongoing ? 'offline-band' : 'record-gap');
       const x = toX(Math.max(start, interval.start));
-      band.setAttribute('x', x.toFixed(3));
-      band.setAttribute('y', '0');
-      band.setAttribute('width', Math.max(1, toX(Math.min(end, interval.end)) - x).toFixed(3));
-      band.setAttribute('height', '280');
-      return band;
-    }));
+      attr(band, 'x', x.toFixed(3));
+      attr(band, 'y', '0');
+      attr(band, 'width', Math.max(1, toX(Math.min(end, interval.end)) - x).toFixed(3));
+      attr(band, 'height', '280');
+    });
   };
   drawOffline(options.offline ?? []);
   offlineSetters.set(container, drawOffline);
 
-  const crosshair = svgElement('line');
+  const crosshair = svgSlot(graph, 3, 'line');
   crosshair.classList.add('cross');
   crosshair.setAttribute('x1', '0');
   crosshair.setAttribute('x2', '0');
   crosshair.setAttribute('y1', '0');
   crosshair.setAttribute('y2', '280');
   crosshair.style.visibility = 'hidden';
-  graph.append(crosshair);
 
   // The SVG stretches non-uniformly, so dots are zero-length round-capped paths
   // with non-scaling strokes rather than circles, which would render as ellipses.
@@ -167,10 +201,11 @@ export function renderLatencyChart(container: HTMLElement, options: LatencyChart
   }));
   const sampleInterval = (item: LatencySeries): number => intervals.get(item.taskId)
     ?? (item.intervalSeconds ?? options.probeIntervals?.get(item.taskId) ?? 60) * 1000;
-  series.forEach((lineSeries) => {
+  series.forEach((lineSeries, index) => {
     const color = colorOf(lineSeries.taskId);
-    const group = svgElement('g');
-    group.setAttribute('aria-label', options.labels.get(lineSeries.taskId) ?? lineSeries.label);
+    const group = svgSlot(graph, 4 + index * 2, 'g');
+    let part = 0;
+    attr(group, 'aria-label', options.labels.get(lineSeries.taskId) ?? lineSeries.label);
     for (const run of buildLatencyRuns(lineSeries.points, sampleInterval(lineSeries))) {
       const first = run[0];
       if (!first) {
@@ -180,65 +215,64 @@ export function renderLatencyChart(container: HTMLElement, options: LatencyChart
       if (run.length > 1 && run.every((point) => typeof point.spread === 'number')) {
         const upper = run.map((point) => `${toX(point.timestamp).toFixed(3)},${toY(point.value + point.spread!).toFixed(3)}`);
         const lower = run.map((point) => `${toX(point.timestamp).toFixed(3)},${toY(Math.max(0, point.value - point.spread!)).toFixed(3)}`).reverse();
-        const band = svgElement('polygon');
+        const band = svgSlot(group, part++, 'polygon');
         band.classList.add('latency-band');
         band.style.fill = color;
-        band.setAttribute('points', [...upper, ...lower].join(' '));
-        group.append(band);
+        attr(band, 'points', [...upper, ...lower].join(' '));
       }
-      const path = svgElement('path');
+      const path = svgSlot(group, part++, 'path');
       path.style.stroke = color;
       if (run.length === 1) {
-        path.classList.add('latency-dot');
-        path.setAttribute('d', dotPath(toX(first.timestamp), toY(first.value)));
+        attr(path, 'class', 'latency-dot');
+        attr(path, 'd', dotPath(toX(first.timestamp), toY(first.value)));
       } else {
-        path.classList.add('latency-segment');
+        attr(path, 'class', 'latency-segment');
         const commands = [`M ${toX(first.timestamp).toFixed(3)} ${toY(first.value).toFixed(3)}`];
         for (const point of run.slice(1)) {
           commands.push(`L ${toX(point.timestamp).toFixed(3)} ${toY(point.value).toFixed(3)}`);
         }
-        path.setAttribute('d', commands.join(' '));
+        attr(path, 'd', commands.join(' '));
       }
-      group.append(path);
     }
-    const marker = svgElement('path');
+    trim(group, part);
+    const marker = svgSlot(graph, 5 + index * 2, 'path');
     marker.classList.add('point');
     marker.style.stroke = color;
     marker.style.visibility = 'hidden';
-    graph.append(group, marker);
+
     markers.set(lineSeries.taskId, marker);
   });
-  plot.append(axis, graph);
-  graphArea.append(plot);
+  trim(graph, 4 + series.length * 2);
 
   // One loss lane per target, in legend order. Loss is drawn in the target's own
   // color, brighter with more loss; hidden targets keep a dimmed lane.
   const laneTaskIds = options.resource ? [] : options.laneTaskIds;
   if (laneTaskIds.length > 0) {
-    const lanes = document.createElement('div');
-    lanes.className = 'loss-lanes';
+    const lanes = block(graphArea, 'loss-lanes');
+    if (plot.nextElementSibling !== lanes) plot.after(lanes);
     lanes.setAttribute('aria-hidden', 'true');
     const laneHeight = laneTaskIds.length * (LANE_HEIGHT + LANE_GAP) - LANE_GAP;
-    const laneSvg = svgElement('svg');
-    laneSvg.setAttribute('viewBox', `0 0 1000 ${laneHeight}`);
-    laneSvg.setAttribute('preserveAspectRatio', 'none');
+    const laneSvg = svgSlot(lanes, 0, 'svg');
+    trim(laneSvg, laneTaskIds.length);
+    attr(laneSvg, 'viewBox', `0 0 1000 ${laneHeight}`);
+    attr(laneSvg, 'preserveAspectRatio', 'none');
     laneSvg.style.height = `${laneHeight}px`;
     laneTaskIds.forEach((taskId, row) => {
       const y = row * (LANE_HEIGHT + LANE_GAP);
       const color = colorOf(taskId);
-      const lane = svgElement('g');
-      if (!options.visibleTaskIds.includes(taskId)) {
-        lane.classList.add('is-hidden');
-      }
-      const track = svgElement('rect');
+      const lane = svgSlot(laneSvg, row, 'g');
+      lane.classList.toggle('is-hidden', !options.visibleTaskIds.includes(taskId));
+      let cellIndex = 0;
+      const track = svgSlot(lane, cellIndex++, 'rect');
       track.classList.add('loss-track');
-      track.setAttribute('x', '0');
-      track.setAttribute('y', String(y));
-      track.setAttribute('width', '1000');
-      track.setAttribute('height', String(LANE_HEIGHT));
-      lane.append(track);
+      attr(track, 'x', '0');
+      attr(track, 'y', String(y));
+      attr(track, 'width', '1000');
+      attr(track, 'height', String(LANE_HEIGHT));
+
       const item = options.query?.series.find((entry) => entry.taskId === taskId);
       if (!item) {
+        trim(lane, cellIndex);
         return;
       }
       const bucketWidth = Math.max(0.5, sampleInterval(item) / timeSpan * 1000);
@@ -247,37 +281,26 @@ export function renderLatencyChart(container: HTMLElement, options: LatencyChart
         if (loss <= 0) {
           continue;
         }
-        const cell = svgElement('rect');
-        cell.setAttribute('x', (toX(point.timestamp) - (item.intervalSeconds ? 0 : bucketWidth / 2)).toFixed(3));
-        cell.setAttribute('y', String(y));
-        cell.setAttribute('width', bucketWidth.toFixed(3));
-        cell.setAttribute('height', String(LANE_HEIGHT));
+        const cell = svgSlot(lane, cellIndex++, 'rect');
+        attr(cell, 'x', (toX(point.timestamp) - (item.intervalSeconds ? 0 : bucketWidth / 2)).toFixed(3));
+        attr(cell, 'y', String(y));
+        attr(cell, 'width', bucketWidth.toFixed(3));
+        attr(cell, 'height', String(LANE_HEIGHT));
         cell.style.fill = color;
         cell.style.fillOpacity = Math.min(1, 0.3 + loss * 1.6).toFixed(2);
-        lane.append(cell);
       }
-      laneSvg.append(lane);
+      trim(lane, cellIndex);
     });
-    lanes.append(laneSvg);
-    graphArea.append(lanes);
-  }
+  } else graphArea.querySelector('.loss-lanes')?.remove();
 
   const formatTime = createLatencyTimeFormatter(options.rangeHours);
-  const xAxis = document.createElement('div');
-  xAxis.className = 'axis-x';
+  const xAxis = block(graphArea, 'axis-x');
   for (let index = 0; index < 4; index += 1) {
-    const label = document.createElement('span');
-    label.textContent = formatTime(start + timeSpan * index / 3);
-    xAxis.append(label);
+    tickLabel(xAxis, index, formatTime(start + timeSpan * index / 3));
   }
-  graphArea.append(xAxis);
-  stage.append(graphArea);
-  container.append(stage);
-
-  const readout = document.createElement('div');
-  readout.className = 'chart-readout';
+  const readout = block(graphArea, 'chart-readout');
+  readout.replaceChildren();
   readout.hidden = true;
-  graphArea.append(readout);
   const timestampLabel = document.createElement('span');
   timestampLabel.className = 'chart-readout-time';
   const offlineLabel = document.createElement('span');
@@ -285,7 +308,7 @@ export function renderLatencyChart(container: HTMLElement, options: LatencyChart
   offlineLabel.append(' · ');
   const down = document.createElement('span');
   down.className = 'danger';
-  down.textContent = 'offline';
+  down.textContent = 'record gap';
   offlineLabel.append(down);
   readout.append(timestampLabel, ' ', offlineLabel);
   const readings = new Map(series.map((lineSeries) => {
@@ -308,6 +331,8 @@ export function renderLatencyChart(container: HTMLElement, options: LatencyChart
       marker.style.visibility = 'hidden';
     });
     readout.hidden = true;
+    delete graph.dataset.inspectedTimestamp;
+    delete graph.dataset.hover;
   };
 
   const inspectTimestamp = (timestamp: number): void => {
@@ -337,6 +362,7 @@ export function renderLatencyChart(container: HTMLElement, options: LatencyChart
       lastMinute = minute;
     }
     const isOffline = offline.some((interval) => timestamp >= interval.start && timestamp <= interval.end);
+    if (isOffline) updateText(down, offline.some(i => i.ongoing && timestamp >= i.start && timestamp <= i.end) ? 'offline' : 'record gap');
     if (offlineLabel.hidden === isOffline) offlineLabel.hidden = !isOffline;
     for (const entry of entries) {
       const label = readings.get(entry.taskId);
@@ -357,6 +383,7 @@ export function renderLatencyChart(container: HTMLElement, options: LatencyChart
     const bounds = graph.getBoundingClientRect();
     if (bounds.width <= 0) return;
     const ratio = Math.max(0, Math.min(1, (clientX - bounds.left) / bounds.width));
+    graph.dataset.hover = String(clientX);
     inspectTimestamp(start + ratio * timeSpan);
   };
 
@@ -367,34 +394,59 @@ export function renderLatencyChart(container: HTMLElement, options: LatencyChart
     frame = null;
   };
 
-  graph.addEventListener('pointerdown', (event) => {
+  signal.addEventListener('abort', cancelFrame, { once: true });
+  const release = () => {
+    cursor.locked = null;
+    delete graph.dataset.locked;
+    clearInspection();
+  };
+  cursor.release = release;
+  if (cursor.locked !== null) {
+    if (cursor.locked >= start && cursor.locked <= end) {
+      graph.dataset.locked = 'true';
+      inspectTimestamp(cursor.locked);
+    } else release();
+  } else if (hover !== undefined) inspectPointer(Number(hover));
+  else delete graph.dataset.locked;
+
+  let press: PointerEvent | null = null;
+  graph.addEventListener('pointerdown', event => {
+    if (!event.isPrimary || event.button !== 0) return;
     cancelFrame();
+    press = event;
     graph.setPointerCapture?.(event.pointerId);
-    inspectPointer(event.clientX);
-  });
-  graph.addEventListener('pointermove', (event) => {
+    if (cursor.locked === null) inspectPointer(event.clientX);
+  }, { signal });
+  graph.addEventListener('pointermove', event => {
+    if (cursor.locked !== null || !event.isPrimary) return;
     pendingX = event.clientX;
     if (frame !== null) return;
     frame = requestAnimationFrame(() => {
       frame = null;
       if (graph.isConnected) inspectPointer(pendingX);
     });
-  });
-  graph.addEventListener('pointerup', (event) => {
-    if (frame !== null) {
-      cancelFrame();
-      inspectPointer(event.clientX);
-    }
-    if (graph.hasPointerCapture?.(event.pointerId)) graph.releasePointerCapture(event.pointerId);
-  });
-  graph.addEventListener('pointerleave', (event) => {
-    if (event.pointerType === 'mouse') {
-      cancelFrame();
-      clearInspection();
-    }
-  });
-  graph.addEventListener('pointercancel', () => {
+  }, { signal });
+  graph.addEventListener('pointerup', event => {
+    if (press === null || !event.isPrimary) return;
     cancelFrame();
-    clearInspection();
-  });
+    if (cursor.locked !== null) release();
+    else {
+      inspectPointer(event.clientX);
+      if (Math.hypot(press.clientX - event.clientX, press.clientY - event.clientY) < 6 && graph.dataset.inspectedTimestamp) {
+        cursor.locked = Number(graph.dataset.inspectedTimestamp);
+        graph.dataset.locked = 'true';
+        delete graph.dataset.hover;
+      }
+    }
+    press = null;
+  }, { signal });
+  const leave = () => {
+    press = null;
+    cancelFrame();
+    if (cursor.locked === null) clearInspection();
+  };
+  graph.addEventListener('pointerleave', event => {
+    if (event.pointerType === 'mouse') leave();
+  }, { signal });
+  graph.addEventListener('pointercancel', leave, { signal });
 }
