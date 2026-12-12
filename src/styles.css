@@ -1214,7 +1214,7 @@ button.probe:not(.active) .probe-stat {
 .shortcuts dl { display: grid; grid-template-columns: auto 1fr; gap: 8px 3ch; margin: 16px 0 0; }
 .shortcuts dd { margin: 0; color: #88caa0; }
 .shortcuts button { float: right; font-size: 18px; min-width: 24px; }
-.shortcuts button:focus-visible, .shortcut-hint:focus-visible {
+.shortcuts button:focus-visible {
   outline: none;
   background: #0d3a20;
   box-shadow: 0 0 0 3px #0d3a20;
@@ -1223,20 +1223,22 @@ button.probe:not(.active) .probe-stat {
 .shortcut-hint {
   border: 0;
   padding: 0;
-  font: inherit;
-  white-space: nowrap;
   background: transparent;
-  color: #29b761;
+  color: #217549;
   cursor: pointer;
 }
-.shortcut-hint:hover, .shortcut-hint:focus-visible { color: #35f477; }
+.shortcut-hint svg { display: block; }
+.shortcut-hint:focus-visible { color: #35f477; outline: none; }
+@media (hover: hover) {
+  .shortcut-hint:hover { color: #35f477; }
+}
 @media (max-width: 1240px) {
   .header-tools { display: contents; }
   .shortcut-hint { margin-left: auto; }
   .node-search { max-width: 35vw; }
 }
 @media (pointer: coarse) {
-  .shortcut-hint { padding-block: 8px; margin-block: -8px; }
+  .shortcut-hint { padding: 10px 8px; margin-block: -10px; margin-right: -8px; }
 }
 .shortcuts::backdrop { background: #030805ac; }
 .node-status.stale, .node-switcher-item.stale .node-switcher-dot { color: #ffc44d; }

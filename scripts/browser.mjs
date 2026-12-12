@@ -220,6 +220,12 @@ try {
     } else {
       const hint = page.getByRole('button',{name:'Keyboard shortcuts'});
       assert(await hint.isVisible());
+      assert.equal((await hint.textContent()).trim(), '');
+      assert(await hint.locator('svg').isVisible());
+      await hint.focus();
+      await page.keyboard.press('Enter');
+      assert(await page.locator('dialog').isVisible());
+      await page.keyboard.press('Escape');
       await hint.evaluate(button=>button.click());
       assert(await page.locator('dialog').isVisible());
       await page.keyboard.press('Escape');
