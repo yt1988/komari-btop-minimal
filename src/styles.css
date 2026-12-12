@@ -1198,9 +1198,28 @@ button.probe:not(.active) .probe-stat {
   cursor: pointer;
 }
 .alerts button[aria-pressed="true"], .alerts button:hover { text-decoration: underline; text-underline-offset: 3px; }
+.search-field:not([hidden]) {
+  display: inline-flex;
+  align-items: baseline;
+  width: min(20ch, 45vw);
+  margin-left: 1ch;
+  gap: .5ch;
+}
+.search-field::before { content: '/'; color: #178e48; }
+.search-clear {
+  font: inherit;
+  color: #178e48;
+  background: none;
+  border: 0;
+  padding: 0;
+  min-width: 24px;
+  cursor: pointer;
+}
+.search-clear:hover, .search-clear:focus-visible { color: #35f477; }
 .node-search {
-  width: min(18ch, 45vw);
-  padding: 0 0 0 1ch;
+  flex: 1;
+  min-width: 0;
+  padding: 0;
   color: inherit;
   background: none;
   border: 0;
@@ -1235,7 +1254,7 @@ button.probe:not(.active) .probe-stat {
 @media (max-width: 1240px) {
   .header-tools { display: contents; }
   .shortcut-hint { margin-left: auto; }
-  .node-search { max-width: 35vw; }
+  .search-field:not([hidden]) { max-width: 35vw; }
 }
 @media (pointer: coarse) {
   .shortcut-hint { padding: 10px 8px; margin-block: -10px; margin-right: -8px; }

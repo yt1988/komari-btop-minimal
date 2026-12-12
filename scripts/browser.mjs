@@ -59,7 +59,7 @@ try {
       if (tag==='svg') metrics.chartBuilds++;
       return create.call(this,ns,tag,...args);
     };
-    const nodes=Array.from({length:count},(_,index)=>({uuid:'node-'+index,name:'Node '+index,region:'JP',weight:index,traffic_limit:2*1024**4,traffic_limit_type:'max'}));
+    const nodes=Array.from({length:count},(_,index)=>({uuid:'node-'+index,name:'Node '+index,region:'JP',group:index%2?'odd':'even',weight:index,traffic_limit:2*1024**4,traffic_limit_type:'max'}));
     window.WebSocket=class extends EventTarget {
       static OPEN=1;
       readyState=0;
@@ -262,13 +262,54 @@ try {
         await loaded();
       }
       assert.equal(flagRequests,before,'list/detail routes should reuse loaded flags');
-      await page.keyboard.press('/');
+      const search = page.locator('.node-search');
+      const clear = page.locator('.search-clear');
+      const press = key => page.keyboard.press(key);
+      const click = async selector => {
+        const box = await page.locator(selector).first().boundingBox();
+        await page.mouse.click(box.x + box.width/2, box.y + box.height/2);
+      };
+      for (const value of ['', '   ']) {
+        await press('/');
+        await page.keyboard.type(value);
+        await press('Enter');
+        assert(await search.isHidden());
+        assert.equal(new URL(page.url()).pathname,'/');
+      }
+      await press('/');
+      await click('.search-toggle');
+      assert(await search.isHidden());
+      await press('/');
+      await click('[data-group="even"]');
+      assert(await search.isHidden());
+      await press('/');
       await page.keyboard.type('Node 5');
-      await page.keyboard.press('Enter');
+      await press('Enter');
+      assert(await search.isVisible());
+      assert.equal(await page.locator('.row').count(),0);
+      await click('[data-group="all"]');
+      assert.equal(await page.locator('.row').count(),1);
+      assert(await clear.isVisible());
+      await press('/');
+      assert.equal(await search.evaluate(el=>el.selectionEnd-el.selectionStart),6);
+      await press('Enter');
       await page.locator('.graph').waitFor();
-      await page.keyboard.press('Escape');
-      assert.equal(await page.locator('.node-search').inputValue(),'Node 5');
+      assert(await clear.isHidden());
+      await press('Escape');
+      assert.equal(await search.inputValue(),'Node 5');
       assert.equal(await page.evaluate(()=>document.activeElement.textContent),'Node 5');
+      await click('.search-clear');
+      assert(await search.isHidden());
+      assert.equal(await search.inputValue(),'');
+      await press('/');
+      await page.keyboard.type('X');
+      await press('Backspace');
+      assert(await search.isVisible());
+      assert(await clear.isHidden());
+      await click('.node-name');
+      await page.locator('.graph').waitFor();
+      await press('Escape');
+      assert(await search.isHidden());
     }
     await page.evaluate(()=>window.interrupted=true);
     await page.clock.runFor(14000);

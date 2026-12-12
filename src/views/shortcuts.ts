@@ -21,13 +21,22 @@ type Controls = {
 export function installShortcuts(root: HTMLElement, controls: Controls) {
   const search = document.createElement('input');
   search.className = 'node-search';
-  search.placeholder = '/ search';
+  search.placeholder = 'search';
   search.setAttribute('aria-label', 'Search nodes');
   search.autocomplete = 'off';
   search.spellcheck = false;
-  search.hidden = true;
+  const field = document.createElement('span');
+  field.className = 'search-field';
+  field.hidden = true;
+  const clear = document.createElement('button');
+  clear.className = 'search-clear';
+  clear.type = 'button';
+  clear.textContent = '×';
+  clear.setAttribute('aria-label', 'Clear search');
+  clear.hidden = true;
+  field.append(search, clear);
   const prompt = root.querySelector<HTMLElement>('.header > div')!;
-  prompt.append(search);
+  prompt.append(field);
   const help = document.createElement('dialog');
   help.className = 'shortcuts';
   help.setAttribute('aria-label', 'Keyboard shortcuts');
@@ -73,30 +82,44 @@ export function installShortcuts(root: HTMLElement, controls: Controls) {
     const rect = help.getBoundingClientRect();
     if (event.clientX < rect.left || event.clientX > rect.right || event.clientY < rect.top || event.clientY > rect.bottom) help.close();
   });
-  search.oninput = controls.render;
+  const hasTerm = () => search.value.trim().length > 0;
+  search.oninput = () => {
+    clear.hidden = !hasTerm();
+    controls.render();
+  };
   const names = () => Array.from(root.querySelectorAll<HTMLButtonElement>('.row .node-name'));
   let scroll = 0;
   let last = '';
-  let searching = false;
   const toggle = root.querySelector<HTMLButtonElement>('.search-toggle')!;
   const openSearch = () => {
-    searching = true;
-    search.hidden = false;
+    field.hidden = false;
     search.focus();
     search.select();
   };
-  const closeSearch = () => {
-    searching = false;
+  const hideSearch = () => {
+    field.hidden = true;
+    clear.hidden = true;
     search.value = '';
-    search.hidden = true;
-    controls.render();
   };
+  const closeSearch = () => {
+    const filtered = hasTerm();
+    const restoreFocus = field.contains(document.activeElement);
+    hideSearch();
+    if (filtered) controls.render();
+    if (restoreFocus) toggle.focus({ preventScroll: true });
+  };
+  search.onblur = () => {
+    if (!hasTerm()) hideSearch();
+  };
+  clear.onclick = closeSearch;
   toggle.disabled = true;
-  toggle.onclick = () => searching ? closeSearch() : openSearch();
+  // Keep blur from closing an empty field before the same click toggles it.
+  toggle.onmousedown = event => {
+    if (document.activeElement === search) event.preventDefault();
+  };
+  toggle.onclick = () => field.hidden ? openSearch() : closeSearch();
   const reset = () => {
-    search.hidden = true;
-    search.value = '';
-    searching = false;
+    hideSearch();
     scroll = 0;
     last = '';
     help.close();
@@ -122,13 +145,15 @@ export function installShortcuts(root: HTMLElement, controls: Controls) {
     else if (route.type === 'nodes') {
       if (key === '/') {
         openSearch();
-      } else if (key === 'Escape' && searching) {
+      } else if (key === 'Escape' && !field.hidden) {
         closeSearch();
-      } else if (key === 'Enter' && target === search) names()[0]?.click();
-      else if (key === 'ArrowDown' || key === 'ArrowUp') {
+      } else if (key === 'Enter' && target === search) {
+        if (hasTerm()) names()[0]?.click();
+        else closeSearch();
+      } else if (key === 'ArrowDown' || key === 'ArrowUp') {
         const items = names();
         const index = items.findIndex(item => item === target);
-        if (index === 0 && searching && key === 'ArrowUp') search.focus();
+        if (index === 0 && !field.hidden && key === 'ArrowUp') search.focus();
         else items[index < 0 ? (key === 'ArrowUp' ? items.length - 1 : 0)
           : Math.min(items.length - 1, Math.max(0, index + (key === 'ArrowDown' ? 1 : -1)))]?.focus();
       } else return;
@@ -158,11 +183,11 @@ export function installShortcuts(root: HTMLElement, controls: Controls) {
     leave(uuid: string) {
       scroll = window.scrollY;
       last = uuid;
-      search.hidden = true;
+      field.hidden = true;
       window.scrollTo(0, 0);
     },
     restore() {
-      search.hidden = !searching;
+      field.hidden = !hasTerm();
       names().find(item => item.closest<HTMLElement>('.row')?.dataset.nodeUuid === last)?.focus({ preventScroll: true });
       window.scrollTo(0, scroll);
     },
@@ -170,7 +195,8 @@ export function installShortcuts(root: HTMLElement, controls: Controls) {
     dispose() {
       document.removeEventListener('keydown', keydown);
       toggle.onclick = null;
-      search.remove();
+      toggle.onmousedown = null;
+      field.remove();
       hint.remove();
       help.remove();
     },
