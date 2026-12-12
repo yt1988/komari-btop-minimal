@@ -220,8 +220,7 @@ try {
     } else {
       const hint = page.getByRole('button',{name:'Keyboard shortcuts'});
       assert(await hint.isVisible());
-      assert.equal((await hint.textContent()).trim(), '');
-      assert(await hint.locator('svg').isVisible());
+      assert.equal(await hint.textContent(), '[?]');
       await hint.focus();
       await page.keyboard.press('Enter');
       assert(await page.locator('dialog').isVisible());
@@ -249,6 +248,7 @@ try {
       for (let cycle=0;cycle<3;cycle++) {
         await page.locator('.node-name').first().evaluate(button=>button.click());
         assert(await hint.isVisible());
+        assert.equal(await hint.textContent(), '[?]');
         await loaded();
         for (const [key, name] of [['1','CPU'],['2','MEM'],['3','NETWORK'],['4','LATENCY']]) {
           await page.keyboard.press(key);

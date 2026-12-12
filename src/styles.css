@@ -1240,13 +1240,14 @@ button.probe:not(.active) .probe-stat {
 }
 .header-tools { display: flex; align-items: center; gap: 2ch; font-size: 12px; }
 .shortcut-hint {
+  font: inherit;
+  font-size: 12px;
   border: 0;
   padding: 0;
   background: transparent;
   color: #217549;
   cursor: pointer;
 }
-.shortcut-hint svg { display: block; }
 .shortcut-hint:focus-visible { color: #35f477; outline: none; }
 @media (hover: hover) {
   .shortcut-hint:hover { color: #35f477; }

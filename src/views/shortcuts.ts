@@ -64,11 +64,7 @@ export function installShortcuts(root: HTMLElement, controls: Controls) {
   hint.setAttribute('aria-controls', help.id);
   hint.setAttribute('aria-haspopup', 'dialog');
   hint.setAttribute('aria-keyshortcuts', '?');
-  hint.innerHTML = `
-    <svg aria-hidden="true" focusable="false" viewBox="0 0 18 12" width="16" height="12" stroke="currentColor" fill="none" stroke-linecap="round">
-      <rect x=".6" y=".6" width="16.8" height="10.8" rx="1.7"/>
-      <path d="M3.2 3.5h.3m2.6 0h.3m2.5 0h.3m2.5 0h.3m2.5 0h.3M3.2 6h.3m2.6 0h.3m2.5 0h.3m2.5 0h.3m2.5 0h.3M6 8.6h6"/>
-    </svg>`;
+  hint.textContent = '[?]';
   root.querySelector('.header-tools')!.append(hint);
   const showHelp = () => {
     if (controls.menu()) controls.closeMenu();
