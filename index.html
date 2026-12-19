@@ -5,7 +5,14 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>Komari Monitor</title>
     <meta name="description" content="A simple server monitor tool." />
-    <link rel="preload" href="/api/public" as="fetch" crossorigin="anonymous" />
+    <script>
+      // Strip only the terminal list/detail route, including on a hard reload.
+      const themeBase = document.createElement('base');
+      const themePrefix = location.pathname.replace(/\/nodes(?:\/[^/]+)?\/?$/, '').replace(/\/+$/, '');
+      themeBase.href = location.origin + themePrefix + '/';
+      document.head.append(themeBase);
+    </script>
+    <link rel="preload" href="./api/public" as="fetch" crossorigin="anonymous" />
   </head>
   <body>
     <div id="app"></div>

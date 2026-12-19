@@ -9,7 +9,7 @@ const flagCodes = readdirSync(new URL('./node_modules/flag-icons/flags/4x3/', im
   .join(' ');
 
 export default defineConfig({
-  base: '/',
+  base: './',
   define: {
     __FLAG_CODES__: JSON.stringify(flagCodes),
   },

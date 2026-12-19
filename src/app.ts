@@ -169,7 +169,8 @@ export function startApp(root: HTMLElement): () => void {
   let statusController: AbortController | null = null;
   let statusRequestId = 0;
   let statusRefreshTimer: ReturnType<typeof setTimeout> | null = null;
-  let statusCoarseAt = 0;
+  // Reuse only timestamps, with the same freshness limits as an open detail.
+  const statusCache = new Map<string, { fine: number[]; coarse: number[]; fineAt: number; coarseAt: number }>();
   let metadataController: AbortController | null = null;
   let metadataRequestId = 0;
   let stopped = false;
@@ -270,19 +271,28 @@ export function startApp(root: HTMLElement): () => void {
     clearStatusRefresh();
     statusController?.abort();
     const requestId = ++statusRequestId;
+    const cached = statusCache.get(uuid);
+    const now = Date.now();
+    const refreshCoarse = !cached || now - cached.coarseAt >= 600_000;
+    if (cached && !refreshCoarse && now - cached.fineAt < 120_000) {
+      state.statusFine = cached.fine;
+      state.statusCoarse = cached.coarse;
+      scheduleStatusRefresh(uuid, 120_000 - (now - cached.fineAt));
+      return;
+    }
     const controller = new AbortController();
     statusController = controller;
-    const refreshCoarse = state.statusCoarse === null || Date.now() - statusCoarseAt > 600_000;
     void Promise.all([
       fetchLoadRecordTimes(uuid, STATUS_FINE_HOURS, controller.signal),
-      refreshCoarse ? fetchLoadRecordTimes(uuid, STATUS_HISTORY_HOURS, controller.signal) : Promise.resolve(state.statusCoarse ?? []),
+      refreshCoarse ? fetchLoadRecordTimes(uuid, STATUS_HISTORY_HOURS, controller.signal) : Promise.resolve(cached.coarse),
     ]).then(([fine, coarse]) => {
       if (stopped || requestId !== statusRequestId || state.route.type !== 'detail' || state.route.uuid !== uuid) {
         return;
       }
-      if (refreshCoarse) {
-        statusCoarseAt = Date.now();
-      }
+      const at = Date.now();
+      statusCache.delete(uuid);
+      statusCache.set(uuid, { fine, coarse, fineAt: at, coarseAt: refreshCoarse ? at : cached.coarseAt });
+      if (statusCache.size > 8) statusCache.delete(statusCache.keys().next().value!);
       state.statusFine = fine;
       state.statusCoarse = coarse;
       applyOutages();
@@ -715,6 +725,7 @@ export function startApp(root: HTMLElement): () => void {
     tasksController = null;
     pingTasksRequest = null;
     history.clear();
+    statusCache.clear();
     state.history = null;
     state.displayedHistoryRange = null;
     state.historyStatus = 'loading';
@@ -776,6 +787,7 @@ export function startApp(root: HTMLElement): () => void {
           }
           state.lastSnapshotTimestamp = null;
           history.clear();
+          statusCache.clear();
           if (state.route.type === 'detail' && !nextMetadata.has(state.route.uuid)) {
             closeSwitcher();
             clearStatusRefresh();
@@ -857,6 +869,7 @@ export function startApp(root: HTMLElement): () => void {
     }
 
     const now = Date.now();
+    for (const id of onlineChangedUuids) statusCache.delete(id);
     let issuesChanged = onlineChangedUuids.size > 0 || firstObservation;
     for (const node of uuid ? [metadataByUuid.get(uuid)!] : state.nodes) {
       const id = node.uuid;
@@ -971,6 +984,9 @@ export function startApp(root: HTMLElement): () => void {
   const timestampTimer = setInterval(updateTimestamp, 1000);
   const metadataTimer = setInterval(() => {
     history.prune();
+    for (const [uuid, entry] of statusCache) {
+      if (Date.now() - entry.coarseAt >= 600_000) statusCache.delete(uuid);
+    }
     void refreshMetadata();
     if (state.metadataStatus === 'ready' && state.route.type === 'detail' && !state.route.metric) void ensurePingTasks();
   }, METADATA_REFRESH_MS);

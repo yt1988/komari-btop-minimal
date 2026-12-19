@@ -38,6 +38,8 @@ npm run package
 
 `dev` 和 `build` 会自动从 `flag-icons` 生成本地国旗资源；运行时不会请求外部图标服务。`package` 会先执行类型检查和测试，然后生成 `release/komari-btop-minimal.zip`。
 
+反向代理可将主题挂在 `/monitor/` 等子路径下。代理需将该前缀下的页面、静态资源和 API 一并去掉前缀转发到 Komari，并为 `/monitor/api/clients` 开启 WebSocket 转发。请避开以 `/nodes` 或 `/nodes/<id>` 结尾的挂载路径。若配置了严格的 CSP，需允许 index.html 中设置基准路径的内联脚本及同源 base。
+
 主题包根目录包含 `komari-theme.json`、`preview.png` 和 `dist/`。在启用了 Komari 私有站点模式时，查看节点数据需要已认证会话或有效的临时分享会话。
 
 项目采用 [MIT License](./LICENSE)；第三方国旗资源说明见 [THIRD_PARTY_NOTICES.md](./THIRD_PARTY_NOTICES.md)。
@@ -80,6 +82,8 @@ npm run package
 
 `dev` and `build` automatically generate local flag assets from `flag-icons`; the running theme makes no external icon requests. `package` runs type checks and tests before creating `release/komari-btop-minimal.zip`.
 
+For a mount such as `/monitor/`, strip the prefix when proxying pages, assets and APIs to Komari. Forward WebSocket upgrades on `/monitor/api/clients`. Mounts ending in `/nodes` or `/nodes/<id>` are reserved for routing. A strict CSP must allow the inline base setup in index.html and a same-origin base URI.
+
 The installable package contains `komari-theme.json`, `preview.png`, and `dist/` at its root. A Komari private site requires an authenticated or valid temporary-share browser session to read node data.
 
 This project is available under the [MIT License](./LICENSE). See [THIRD_PARTY_NOTICES.md](./THIRD_PARTY_NOTICES.md) for local flag asset attribution.
@@ -88,6 +92,7 @@ This project is available under the [MIT License](./LICENSE). See [THIRD_PARTY_N
 
 Run `npm run build` and `npx playwright install webkit chromium` first. Playwright is a development dependency only.
 
+- `TEST_MOUNT=/ops/monitor npm run test:browser` exercises a nested mount.
 - `npm run test:browser` checks both engines with simulated API data, including focus, pinned readings, mobile widths, search, filters and reconnects.
 - `npm run test:soak` advances a deterministic timer queue for 24 simulated hours per WebKit view. This checks element and connection counts. It does not measure Safari GPU cost or wall-clock uptime.
 - `NODES=100 node scripts/browser.mjs webkit` exercises a longer list. `SWITCHES=500 node scripts/browser.mjs detail` exercises repeated navigation. Chromium reports heap and listener counts after garbage collection.

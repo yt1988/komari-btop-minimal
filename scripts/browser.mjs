@@ -10,7 +10,8 @@ const stress = process.argv.includes('stress');
 const hours = Number(process.env.SOAK_HOURS || (stress ? 24 : 0.1));
 const dir = '../dist/';
 const now = Date.UTC(2026, 11, 8, 1);
-const pageUrl = 'http://theme.test';
+const mount = process.env.TEST_MOUNT ?? '';
+const pageUrl = 'http://theme.test'+mount;
 const browser = await engine.launch();
 
 try {
@@ -47,8 +48,8 @@ try {
     await page.clock.install({time:new Date(now)});
     await page.clock.pauseAt(new Date(now+1));
   }
-  await page.addInitScript(({count,stress}) => {
-    window.metrics={frames:0,opens:0,closes:0,metadata:0,history:0,clockFormats:0,intlFormats:0,chartBuilds:0};
+  await page.addInitScript(({count,stress,mount}) => {
+    window.metrics={loads:0,frames:0,opens:0,closes:0,metadata:0,history:0,clockFormats:0,intlFormats:0,chartBuilds:0};
     const clock = Date.prototype.toLocaleTimeString;
     Date.prototype.toLocaleTimeString = function (...args) {metrics.clockFormats++; return clock.apply(this,args);};
     Intl.DateTimeFormat = new Proxy(Intl.DateTimeFormat, {
@@ -63,7 +64,8 @@ try {
     window.WebSocket=class extends EventTarget {
       static OPEN=1;
       readyState=0;
-      constructor() {
+      constructor(endpoint) {
+        if (new URL(endpoint).pathname !== mount+'/api/clients') throw new Error('Incorrect socket URL');
         super();
         queueMicrotask(()=>{
           if (this.readyState===3)return;
@@ -92,10 +94,14 @@ try {
       const reply = data => stress ? {ok:true,json:async()=>data} : Response.json(data);
       const standard = data => reply({status:'success',data});
       const url = new URL(input,location.href);
+      if (!url.pathname.startsWith(mount+'/api/')) throw new Error('Incorrect API URL');
+      url.pathname=url.pathname.slice(mount.length);
       if(url.pathname==='/api/nodes'){metrics.metadata++;return standard(nodes);}
       if(url.pathname==='/api/public')return standard({sitename:'Soak'});
       if(url.pathname==='/api/task/ping')return standard(Array.from({length:4},(_,i)=>({id:i+1,name:'Target '+(i+1),interval:60,clients:nodes.map(n=>n.uuid)})));
       if(url.pathname==='/api/records/load') {
+        if (url.searchParams.get('load_type') !== 'cpu') throw new Error('Expected CPU projection');
+        metrics.loads++;
         const minutes=url.searchParams.get('hours')==='24'?5:1;
         return standard({records:Array.from({length:288},(_,i)=>({time:Date.now()-i*minutes*60_000}))});
       }
@@ -122,10 +128,10 @@ try {
       }
       return fetchOriginal(input,init);
     };
-  }, {count:Number(process.env.NODES || 16),stress});
+  }, {count:Number(process.env.NODES || 16),stress,mount});
   let flagRequests = 0;
   await page.route(pageUrl+'/**', async route => {
-    const path=new URL(route.request().url()).pathname;
+    const path=new URL(route.request().url()).pathname.slice(mount.length);
     if (path==='/api/public') return route.fulfill({json:{status:'success',data:{sitename:'Soak'}}});
     if (path.startsWith('/flags/')) flagRequests++;
     const file=path==='/'||path.startsWith('/nodes/') ? 'index.html' : path.slice(1);
@@ -256,11 +262,16 @@ try {
           assert((await trigger.textContent()).startsWith(name));
           assert(await trigger.evaluate(el=>!el.matches(':focus') && getComputedStyle(el).textDecorationLine==='none'));
         }
+        await page.locator('.detail-status:enabled').waitFor();
         await page.keyboard.press('j');
+        // The simulated records contain an outage. Wait until both windows
+        // have arrived before navigating away, or the request is cancelled.
+        await page.locator('.detail-status:enabled').waitFor();
         await loaded();
         await page.keyboard.press('Escape');
         await loaded();
       }
+      assert.equal(await page.evaluate(()=>metrics.loads),4,'two record windows per distinct node');
       assert.equal(flagRequests,before,'list/detail routes should reuse loaded flags');
       const search = page.locator('.node-search');
       const clear = page.locator('.search-clear');
@@ -274,7 +285,7 @@ try {
         await page.keyboard.type(value);
         await press('Enter');
         assert(await search.isHidden());
-        assert.equal(new URL(page.url()).pathname,'/');
+        assert.equal(new URL(page.url()).pathname,mount+'/');
       }
       await press('/');
       await click('.search-toggle');
@@ -320,5 +331,6 @@ try {
     assert(!recovered.stale);
     assert.equal(recovered.opens - recovered.closes,1);
   }
+  assert(new URL(page.url()).pathname.startsWith(mount+'/'));
   assert.deepEqual(errors,[]);
 } finally { await browser.close(); }

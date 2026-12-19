@@ -1,3 +1,4 @@
+import { mount, sitePath } from './paths';
 import type { ResourceMetric } from './domain';
 
 export type Route = { type: 'nodes' } | { type: 'detail'; uuid: string; metric?: ResourceMetric };
@@ -39,7 +40,7 @@ export function parseRoute(pathname: string, hash = '', search = ''): Route {
 }
 
 export function routePath(route: Route): string {
-  return route.type === 'nodes' ? '/' : `/nodes/${encodeURIComponent(route.uuid)}${route.metric ? `?metric=${route.metric}` : ''}`;
+  return sitePath(route.type === 'nodes' ? '/' : `/nodes/${encodeURIComponent(route.uuid)}${route.metric ? `?metric=${route.metric}` : ''}`);
 }
 
 export function legacyRoutePath(hash: string): string | null {
@@ -51,7 +52,7 @@ export function legacyRoutePath(hash: string): string | null {
 }
 
 export function currentRoute(): Route {
-  return parseRoute(window.location.pathname, window.location.hash, window.location.search);
+  return parseRoute(window.location.pathname.slice(mount.length), window.location.hash, window.location.search);
 }
 
 export function navigate(route: Route): void {

@@ -1,3 +1,5 @@
+import { sitePath } from './paths';
+
 const TAIWAN_NAMES = new Set(['台湾', '臺灣', 'taiwan', 'tw', 'twn', '🇹🇼']);
 const FLAG_CODES = new Set(__FLAG_CODES__.split(' '));
 
@@ -88,5 +90,5 @@ export function normalizeRegionFlag(region: string | null | undefined): string {
 export function regionFlagUrl(code: string): string {
   const normalized = code.trim().toLowerCase();
   const assetCode = /^[a-z]{2}$/.test(normalized) && FLAG_CODES.has(normalized) ? normalized : 'xx';
-  return `/flags/${assetCode}.svg`;
+  return sitePath(`/flags/${assetCode}.svg`);
 }

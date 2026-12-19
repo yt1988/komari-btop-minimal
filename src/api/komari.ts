@@ -6,6 +6,7 @@ import type {
   PingTask,
   ResourceMetric,
 } from '../domain';
+import { sitePath } from '../paths';
 import { mergeLatencyQuality } from '../latency';
 
 type JsonObject = Record<string, unknown>;
@@ -265,7 +266,7 @@ async function fetchJson(path: string, init?: RequestInit): Promise<unknown> {
       }
       // Settle the caller even if a stalled WebKit fetch has not acknowledged the abort.
       signal.addEventListener('abort', cancel, { once: true });
-      void fetch(path, { ...init, signal }).then((response) => {
+      void fetch(sitePath(path), { ...init, signal }).then((response) => {
         if (!response.ok) throw new KomariHttpError(path, response.status);
         return response.json() as Promise<unknown>;
       }).then(resolve, reject).finally(() => signal.removeEventListener('abort', cancel));
@@ -289,7 +290,8 @@ export async function fetchPingTasks(signal?: AbortSignal): Promise<PingTask[]> 
 }
 
 export async function fetchLoadRecordTimes(uuid: string, hours: number, signal?: AbortSignal): Promise<number[]> {
-  const query = new URLSearchParams({ uuid, hours: String(hours) });
+  // Each report includes CPU. Request only this projection for its timestamps.
+  const query = new URLSearchParams({ uuid, hours: String(hours), load_type: 'cpu' });
   return parseLoadRecordTimes(await fetchJson(`/api/records/load?${query}`, { signal }));
 }
 
@@ -414,7 +416,7 @@ export function createLiveSocket(options: LiveSocketOptions): LiveSocketHandle {
 
   const endpoint = (): string => {
     const base = typeof window === 'undefined' ? 'http://localhost/' : window.location.href;
-    const url = new URL('/api/clients', base);
+    const url = new URL(sitePath('/api/clients'), base);
     url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:';
     return url.toString();
   };
